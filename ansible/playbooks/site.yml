@@ -1,0 +1,9 @@
+---
+- name: Prepare Docker hosts
+  ansible.builtin.import_playbook: bootstrap.yml
+
+- name: Deploy the stacks
+  ansible.builtin.import_playbook: tools.yml
+
+- name: Deploy the applications
+  ansible.builtin.import_playbook: apps.yml

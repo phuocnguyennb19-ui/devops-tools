@@ -1,0 +1,10 @@
+# Temporal dynamic config for PeerDB (polled every 60 s, no restart needed).
+# Values from PeerDB's development-sql.yaml that matter in production; the dev-only
+# forceSearchAttributesCacheRefreshOnRead is left out.
+limit.maxIDLength:
+  - value: 255
+    constraints: {}
+# PeerDB pauses and terminates mirrors through workflow updates.
+frontend.enableUpdateWorkflowExecution:
+  - value: true
+    constraints: {}

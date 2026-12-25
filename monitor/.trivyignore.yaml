@@ -1,0 +1,17 @@
+# Each entry is a verified false positive, scoped to the exact package version (purl), so any
+# upgrade is scanned again. Add an entry only with evidence in its statement.
+vulnerabilities:
+  # Grafana's bundled Tempo datasource backend pins github.com/grafana/tempo at a main-branch
+  # pseudo-version (v1.5.1-0.20260910130453-bcfe9f230c1d = commit bcfe9f230c1d, part of tempo v3.1.0).
+  # Trivy compares that "v1.5.1" against the 2.x fix tags and flags it; the code already contains
+  # both fixes. Checked with `git merge-base --is-ancestor <fix> bcfe9f230c1d` in grafana/tempo:
+  #   CVE-2026-28377: fix bb8ca663d (#6711, "treat SSE-C encryption_key as a secret") is an ancestor.
+  #   CVE-2026-21728: fix b13f74291 (#6559, exemplars hint safety cap; backported to 2.10.2) is an ancestor.
+  - id: CVE-2026-28377
+    purls:
+      - pkg:golang/github.com/grafana/tempo@v1.5.1-0.20260910130453-bcfe9f230c1d
+    statement: Fix commit bb8ca663d is an ancestor of the pinned tempo commit bcfe9f230c1d (verified 2026-12-04).
+  - id: CVE-2026-21728
+    purls:
+      - pkg:golang/github.com/grafana/tempo@v1.5.1-0.20260910130453-bcfe9f230c1d
+    statement: Fix commit b13f74291 is an ancestor of the pinned tempo commit bcfe9f230c1d (verified 2026-12-04).

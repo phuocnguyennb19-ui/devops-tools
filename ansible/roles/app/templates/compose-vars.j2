@@ -1,0 +1,6 @@
+# Written by Ansible. By hand, in src/: docker compose --env-file ../deploy.env ps
+APP_IMAGE={{ app_run_image }}
+MIGRATE_IMAGE={{ app_run_image }}
+APP_ENV_FILE={{ app_env_file }}
+ENV_PATH={{ app_env_path }}
+ENVIRONMENT={{ deploy_env }}

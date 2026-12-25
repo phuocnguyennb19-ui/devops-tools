@@ -1,0 +1,72 @@
+# Single-node ClickHouse on the external network devops-net: analytics store for ../metabase (reads) and
+# ../peerdb (CDC destination).
+# The admin password is a file in secrets/ (scripts/init.sh), never in .env.
+name: clickhouse
+
+# .env reaches the container as is (env_file), so a missing key would go unnoticed: stop here instead.
+x-required-env: ${CLICKHOUSE_LOG_LEVEL:?missing in .env, run scripts/init.sh}
+
+services:
+  clickhouse:
+    build:
+      context: .
+      dockerfile: image/clickhouse.dockerfile
+      args:
+        CLICKHOUSE_VERSION: ${CLICKHOUSE_VERSION:?set CLICKHOUSE_VERSION in .env}
+    image: ${IMAGE_REGISTRY:-registry.example.com/devops}/clickhouse:${CLICKHOUSE_VERSION:?set CLICKHOUSE_VERSION in .env}
+    container_name: clickhouse
+    hostname: clickhouse
+    init: true
+    restart: unless-stopped
+    # Room to finish running queries and flush before SIGKILL.
+    stop_grace_period: ${CLICKHOUSE_STOP_GRACE_PERIOD:-120s}
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    env_file: .env
+    secrets:
+      - ch_admin_password
+    ports:
+      # Plain HTTP and native TCP: loopback by default, widen only behind TLS or a firewall.
+      - "${CLICKHOUSE_BIND_IP:-127.0.0.1}:${CLICKHOUSE_HTTP_PORT:-8123}:8123"
+      - "${CLICKHOUSE_BIND_IP:-127.0.0.1}:${CLICKHOUSE_NATIVE_PORT:-9000}:9000"
+    volumes:
+      # Same volume (clickhouse_ch_data) as the previous docker-compose.yml.
+      - ch_data:/var/lib/clickhouse
+    tmpfs:
+      - /tmp:uid=101,gid=101,mode=0700,size=64m,noexec,nosuid,nodev
+    networks:
+      - devops-net
+    mem_limit: ${CLICKHOUSE_MEM_LIMIT:?set CLICKHOUSE_MEM_LIMIT in .env}
+    memswap_limit: ${CLICKHOUSE_MEM_LIMIT:?set CLICKHOUSE_MEM_LIMIT in .env}
+    cpus: ${CLICKHOUSE_CPUS:-2.0}
+    pids_limit: ${CLICKHOUSE_PIDS_LIMIT:-4096}
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    healthcheck:
+      test: ["CMD", "clickhouse-healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 120s
+    logging:
+      driver: json-file
+      options:
+        max-size: ${LOG_MAX_SIZE:-20m}
+        max-file: ${LOG_MAX_FILE:-5}
+        tag: "{{.Name}}"
+
+networks:
+  devops-net:
+    external: true
+
+volumes:
+  ch_data:
+
+secrets:
+  ch_admin_password:
+    file: ./secrets/ch_admin_password

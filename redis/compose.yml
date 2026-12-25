@@ -1,0 +1,128 @@
+# Single-node Valkey 9 + optional RedisInsight UI (profile "insight").
+# Images are built from image/*.dockerfile (upstream pinned by version + CVE fixes, README "Images and CVEs")
+# and tagged ${IMAGE_REGISTRY}/<svc>:${IMAGE_TAG}, the stack version (v1.0.0, bumped on every fix or change;
+# never rebuild an existing version). Roll back by setting the previous version. Passwords and keys come from files in secrets/ (Docker secrets), never from .env.
+# Valkey ACL users (image/bin/valkey-entrypoint.sh): default = applications, admin = operators/healthcheck/
+# backup, redisinsight = RedisInsight; each has its own secret.
+name: valkey
+
+# .env reaches the containers as is (env_file), so a missing key would go unnoticed: stop here instead.
+# An .env from the Redis version of this stack has no VALKEY_*: README "Migrating from the Redis stack".
+x-required-env: ${VALKEY_PORT:?missing in .env, run scripts/init.sh}
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: ${LOG_MAX_SIZE:-20m}
+    max-file: ${LOG_MAX_FILE:-5}
+    tag: "{{.Name}}"
+
+x-hardening: &hardening
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+services:
+  valkey:
+    <<: *hardening
+    build:
+      context: .
+      dockerfile: image/valkey.dockerfile
+    image: ${IMAGE_REGISTRY:-registry.example.com/devops}/valkey:${IMAGE_TAG:?set IMAGE_TAG in .env}
+    container_name: valkey
+    hostname: valkey
+    restart: unless-stopped
+    # On SIGTERM Valkey fsyncs the AOF and writes a final RDB snapshot; give it time on large datasets.
+    stop_grace_period: ${VALKEY_STOP_GRACE_PERIOD:-60s}
+    env_file: .env
+    secrets:
+      - source: valkey_password
+        target: valkey_password
+      - source: valkey_admin_password
+        target: valkey_admin_password
+      - source: valkey_insight_password
+        target: valkey_insight_password
+    ports:
+      # Loopback by default: services on devops-net / valkey-net use valkey:${VALKEY_PORT} and need no host port.
+      # VALKEY_PORT is both the port Valkey listens on and the one published on the host.
+      - "${VALKEY_BIND_IP:-127.0.0.1}:${VALKEY_PORT}:${VALKEY_PORT}"
+    volumes:
+      - valkey-data:/data
+    tmpfs:
+      # Holds the generated acl.conf (users with password hashes). uid/gid = valkey user of the image.
+      - /run/valkey:uid=999,gid=1000,mode=0700,size=1m,noexec,nosuid,nodev
+    networks:
+      - valkey-net
+      - devops-net
+    mem_limit: ${VALKEY_MEM_LIMIT:?set VALKEY_MEM_LIMIT in .env}
+    cpus: ${VALKEY_CPUS:?set VALKEY_CPUS in .env}
+    pids_limit: ${VALKEY_PIDS_LIMIT:-512}
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+    healthcheck:
+      test: ["CMD", "valkey-healthcheck"]
+      interval: ${VALKEY_HEALTH_INTERVAL:-10s}
+      timeout: ${VALKEY_HEALTH_TIMEOUT:-5s}
+      retries: ${VALKEY_HEALTH_RETRIES:-5}
+      start_period: ${VALKEY_HEALTH_START_PERIOD:-30s}
+    logging: *default-logging
+
+  redisinsight:
+    <<: *hardening
+    profiles: ["insight"]
+    build:
+      context: .
+      dockerfile: image/redisinsight.dockerfile
+    image: ${IMAGE_REGISTRY:-registry.example.com/devops}/redisinsight:${IMAGE_TAG:?set IMAGE_TAG in .env}
+    container_name: redisinsight
+    restart: unless-stopped
+    env_file: .env
+    secrets:
+      - source: valkey_insight_password
+        target: valkey_insight_password
+      - source: redisinsight_encryption_key
+        target: redisinsight_encryption_key
+    depends_on:
+      valkey:
+        condition: service_healthy
+    ports:
+      # RedisInsight has no login of its own: keep it on loopback and publish it through an authenticating
+      # reverse proxy.
+      - "${REDISINSIGHT_BIND_IP:-127.0.0.1}:${REDISINSIGHT_PORT:-5540}:5540"
+    volumes:
+      - redisinsight-data:/data
+    tmpfs:
+      - /tmp:uid=1000,gid=1000,mode=0700,size=64m,noexec,nosuid,nodev
+    networks:
+      - valkey-net
+      - devops-net
+    mem_limit: ${REDISINSIGHT_MEM_LIMIT:-512m}
+    cpus: ${REDISINSIGHT_CPUS:-0.5}
+    pids_limit: ${REDISINSIGHT_PIDS_LIMIT:-256}
+    logging: *default-logging
+
+networks:
+  valkey-net:
+    driver: bridge
+  devops-net:
+    external: true
+
+volumes:
+  valkey-data:
+    driver: local
+  redisinsight-data:
+    driver: local
+
+secrets:
+  valkey_password:
+    file: ./secrets/valkey_password
+  valkey_admin_password:
+    file: ./secrets/valkey_admin_password
+  valkey_insight_password:
+    file: ./secrets/valkey_insight_password
+  redisinsight_encryption_key:
+    file: ./secrets/redisinsight_encryption_key

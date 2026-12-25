@@ -1,0 +1,155 @@
+---
+- name: "Check out on the controller: {{ app_item.name }}"
+  ansible.builtin.git:
+    repo: "{{ app_item.repo }}"
+    dest: "{{ app_checkout }}"
+    version: "{{ app_item.version }}"
+    force: true # only touches .cache
+  delegate_to: localhost
+  become: false
+  check_mode: false
+  changed_when: false
+  register: app_git
+
+- name: "Name the image of {{ app_item.name }}"
+  ansible.builtin.set_fact:
+    app_image: "{{ app_item.name }}:{{ app_git.after[:8] }}"
+
+- name: "Create the folders of {{ app_item.name }}"
+  ansible.builtin.file:
+    path: "{{ app_folder.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ app_folder.mode }}"
+  loop:
+    - path: "{{ app_dir }}/src"
+      mode: "0755"
+    - path: "{{ app_env_path }}/{{ app_item.name }}"
+      mode: "0700"
+  loop_control:
+    loop_var: app_folder
+    label: "{{ app_folder.path }}"
+
+# delete: files removed from Git must not stay in the build context. Keep data in named volumes, or list it in keep.
+- name: "Copy the source of {{ app_item.name }}"
+  ansible.posix.synchronize:
+    src: "{{ app_checkout }}/"
+    dest: "{{ app_dir }}/src/"
+    archive: false
+    recursive: true
+    links: true
+    perms: true
+    checksum: true
+    verify_host: true
+    use_ssh_args: true
+    delete: true
+    rsync_opts: "{{ ['--exclude=/.git'] + (app_item.keep | default([]) | map('regex_replace', '^', '--exclude=') | list) }}"
+
+- name: "Copy the env file of {{ app_item.name }}"
+  ansible.builtin.copy:
+    src: "{{ app_item.env_src }}"
+    dest: "{{ app_env_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+- name: "Look for the image of {{ app_item.name }}"
+  ansible.builtin.command:
+    argv: [docker, image, inspect, "{{ app_image }}"]
+  register: app_image_check
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: "Build the image of {{ app_item.name }}"
+  ansible.builtin.command:
+    argv: "{{ app_build_command }}"
+    chdir: "{{ app_dir }}/src"
+  environment:
+    GO_PULL_TOKEN: "{{ app_go_pull_token }}"
+  vars:
+    app_build_command: >-
+      {{ ['docker', 'build', '--pull', '--file', app_item.dockerfile | default('Dockerfile'), '--tag', app_image,
+          '--label', 'org.opencontainers.image.revision=' ~ app_git.after,
+          '--label', 'org.opencontainers.image.version=' ~ app_item.version]
+      + (['--secret', 'id=gitlab_token,env=GO_PULL_TOKEN'] if app_go_pull_token else [])
+      + (['--target', app_item.build_target] if app_item.build_target is defined else [])
+      + ['.'] }}
+  when:
+    - not ansible_check_mode
+    - app_image_check.rc != 0 or rebuild | default(false) | bool
+  register: app_build
+  retries: 2
+  delay: 20
+  until: app_build.rc == 0
+  changed_when: true
+
+- name: "Release {{ app_item.name }}"
+  when: not ansible_check_mode
+  block:
+    - name: "Write the compose variables of {{ app_item.name }}"
+      ansible.builtin.template:
+        src: compose-vars.j2
+        dest: "{{ app_dir }}/deploy.env"
+        owner: root
+        group: root
+        mode: "0644"
+      vars:
+        app_run_image: "{{ app_image }}"
+
+    - name: "Migrate the database of {{ app_item.name }}"
+      ansible.builtin.command:
+        argv: [docker, compose, --env-file, "{{ app_dir }}/deploy.env", run, --rm, --no-deps, -T, migrate]
+        chdir: "{{ app_dir }}/src"
+      when: app_item.migrate | default(false)
+      changed_when: true
+
+    - name: "Start {{ app_item.name }}"
+      community.docker.docker_compose_v2:
+        project_src: "{{ app_dir }}/src"
+        env_files: ["{{ app_dir }}/deploy.env"]
+        remove_orphans: true
+        wait: true
+        wait_timeout: "{{ app_item.health_timeout | default(app_health_timeout) }}"
+
+    - name: "Mark as the rollback target: {{ app_image }}"
+      ansible.builtin.command:
+        argv: [docker, tag, "{{ app_image }}", "{{ app_stable_image }}"]
+      changed_when: false
+  rescue:
+    - name: "Look for the previous healthy image of {{ app_item.name }}"
+      ansible.builtin.command:
+        argv: [docker, image, inspect, "{{ app_stable_image }}"]
+      register: app_stable_check
+      changed_when: false
+      failed_when: false
+
+    - name: "Switch back to {{ app_stable_image }}"
+      ansible.builtin.template:
+        src: compose-vars.j2
+        dest: "{{ app_dir }}/deploy.env"
+        owner: root
+        group: root
+        mode: "0644"
+      vars:
+        app_run_image: "{{ app_stable_image }}"
+      when: app_stable_check.rc == 0
+
+    - name: "Start the previous version of {{ app_item.name }}"
+      community.docker.docker_compose_v2:
+        project_src: "{{ app_dir }}/src"
+        env_files: ["{{ app_dir }}/deploy.env"]
+        remove_orphans: true
+        wait: true
+        wait_timeout: "{{ app_item.health_timeout | default(app_health_timeout) }}"
+      when: app_stable_check.rc == 0
+
+    - name: "Report the failed release of {{ app_item.name }}"
+      ansible.builtin.fail:
+        msg: >-
+          {{ app_image }} was not deployed.
+          {{ 'Rolled back to ' ~ app_stable_image ~ ' (migrations are not reverted).' if app_stable_check.rc == 0
+          else 'No previous healthy image, so nothing was rolled back.' }}
+          Logs: cd {{ app_dir }}/src && docker compose --env-file ../deploy.env logs --tail 50

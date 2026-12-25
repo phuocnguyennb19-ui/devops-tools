@@ -1,0 +1,49 @@
+# Tempo 3, monolithic (-target=all): no Kafka needed. Traces and WAL on the local volume.
+# Apps on the `devops-net` network send OTLP to tempo:4317 (gRPC) or tempo:4318 (HTTP).
+stream_over_http_enabled: true
+
+server:
+  http_listen_port: 3200
+  grpc_listen_port: 9095
+  log_level: info
+  log_format: json
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+        http:
+          endpoint: 0.0.0.0:4318
+
+# RED metrics per service/span and the service graph, written to Prometheus (remote write).
+metrics_generator:
+  registry:
+    external_labels:
+      source: tempo
+  storage:
+    path: /var/tempo/generator/wal
+    remote_write:
+      - url: http://prometheus:9090/api/v1/write
+        send_exemplars: true
+
+storage:
+  trace:
+    backend: local
+    wal:
+      path: /var/tempo/wal
+    local:
+      path: /var/tempo/blocks
+
+overrides:
+  defaults:
+    compaction:
+      block_retention: 168h       # 7 days of traces
+    metrics_generator:
+      processors: [span-metrics, service-graphs]
+      # Classic histograms: histogram_quantile() on *_bucket works without native-histogram setup.
+      generate_native_histograms: classic
+
+usage_report:
+  reporting_enabled: false

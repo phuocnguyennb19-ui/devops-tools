@@ -1,0 +1,13 @@
+{
+  "urls": [
+    {
+      "name": "User Service",
+      "url": "https://api.example.com/users/swagger/doc.json"
+    },
+    {
+      "name": "Order Service",
+      "url": "https://api.example.com/orders/swagger/doc.json"
+    }
+  ],
+  "urls.primaryName": "User Service"
+}

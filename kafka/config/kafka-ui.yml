@@ -1,0 +1,15 @@
+# Kafka UI settings, mounted read-only by compose.yml. A change needs `docker compose restart kafka-ui`.
+# ${...} values and the port, context path and user name come from .env; the password is a file in secrets/.
+# Reference: https://ui.docs.kafbat.io/configuration/configuration-file
+auth:
+  type: LOGIN_FORM
+
+# true lets UI users rewrite the cluster config at runtime (needs a writable volume).
+dynamic:
+  config:
+    enabled: false
+
+kafka:
+  clusters:
+    - name: ${KAFKA_UI_CLUSTER_NAME}
+      bootstrapServers: ${KAFKA_UI_BOOTSTRAP_SERVERS}

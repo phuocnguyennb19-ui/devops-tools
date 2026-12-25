@@ -1,0 +1,3 @@
+- targets: ["peerdb-db-exporter:9187"]
+  labels:
+    instance: peerdb-db

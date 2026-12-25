@@ -1,0 +1,54 @@
+# Swagger UI (static, nginx as uid 101) on the external network devops-net.
+# Container swagger_ui: ../openresty serves it at tools.example.com/be/document/. The image is built
+# from image/swagger-ui.dockerfile (upstream pinned by version + CVE fixes, README "Images and CVEs") and tagged
+# ${IMAGE_REGISTRY}/swagger-ui:${SWAGGER_STACK_TAG}: build a new tag for every change, roll back by setting the
+# previous tag. The list of API specs is config/swagger-config.json, mounted read-only: the browser fetches it
+# on every page load, so an edit needs no restart.
+name: swagger-stack
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: ${LOG_MAX_SIZE:-20m}
+    max-file: ${LOG_MAX_FILE:-5}
+    tag: "{{.Name}}"
+
+services:
+  swagger_ui:
+    build:
+      context: .
+      dockerfile: image/swagger-ui.dockerfile
+    image: ${IMAGE_REGISTRY:-registry.example.com/devops}/swagger-ui:${SWAGGER_STACK_TAG:?set SWAGGER_STACK_TAG in .env}
+    container_name: swagger_ui
+    hostname: swagger_ui
+    user: "101:101"
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    volumes:
+      - ./config/swagger-config.json:/usr/share/nginx/html/swagger-config.json:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,uid=101,gid=101,mode=0700
+    ports:
+      # Loopback by default: publish through ../openresty, not directly.
+      - "${SWAGGER_BIND_IP:-127.0.0.1}:${SWAGGER_PORT:?}:8080"
+    networks:
+      - devops-net
+    mem_limit: ${SWAGGER_MEM_LIMIT:-64m}
+    memswap_limit: ${SWAGGER_MEM_LIMIT:-64m}
+    cpus: ${SWAGGER_CPUS:-0.25}
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging: *default-logging
+
+networks:
+  devops-net:
+    external: true

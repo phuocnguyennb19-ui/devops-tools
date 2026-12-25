@@ -1,0 +1,146 @@
+# Kong Gateway (OSS, PostgreSQL mode) behind OpenResty.
+#   make up        # build, run migrations, start kong_cp
+#   make sync      # push config/kong.yaml (services, routes, plugins) through decK
+# Container settings: env/<service>.env (no secrets). .env only feeds ${...} below (version, limits).
+# OpenResty (../openresty) proxies the API host to kong_cp:8000 on the external network devops-net.
+# Database: the shared PostgreSQL of ../postgres (postgres:5432, also on devops-net), role and database "kong"
+# created by ../postgres/scripts/provision.sh. Start that stack and run `provision.sh apply` first.
+name: kong
+
+x-hardening: &hardening
+  restart: unless-stopped
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "5"
+
+services:
+  # One-shot: creates the schema on an empty database. For upgrades run
+  # `make migrate` (kong migrations up, then finish) before starting the new image.
+  kong-migrations:
+    <<: *hardening
+    build: &kong-build
+      context: .
+      args:
+        KONG_VERSION: ${KONG_VERSION:-3.9.5}
+    image: &kong-image ${IMAGE_REGISTRY:-registry.example.com/devops}/kong-gateway:${KONG_VERSION:-3.9.5}
+    container_name: kong-migrations
+    restart: "no"
+    command: ["kong", "migrations", "bootstrap"]
+    env_file: env/kong-migrations.env
+    secrets:
+      - kong_pg_password
+    tmpfs:
+      - /var/run/kong:rw,nosuid,size=16m,uid=1001,gid=1001,mode=0700
+      - /tmp:rw,noexec,nosuid,size=16m,uid=1001,gid=1001,mode=1770
+    # Resources (override in .env). memswap_limit = mem_limit: no swap; tmpfs counts against mem_limit.
+    mem_limit: ${MIGRATIONS_MEMORY:-512m}
+    memswap_limit: ${MIGRATIONS_MEMORY:-512m}
+    mem_reservation: ${MIGRATIONS_MEMORY_RESERVATION:-128m}
+    cpus: ${MIGRATIONS_CPUS:-1.0}
+    pids_limit: ${MIGRATIONS_PIDS:-100}
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 4096
+    healthcheck:
+      disable: true
+    networks:
+      - devops-net
+
+  kong:
+    <<: *hardening
+    build: *kong-build
+    image: *kong-image
+    # openresty's kong.conf proxies to kong_cp:8000.
+    container_name: kong
+    hostname: kong_cp
+    # SIGQUIT lets workers finish in-flight requests (KONG_NGINX_MAIN_WORKER_SHUTDOWN_TIMEOUT).
+    stop_grace_period: 30s
+    # Proxy and read-only status/metrics for local testing only: bound to loopback, never the Admin API
+    # (KONG_ADMIN_LISTEN stays on the container's own 127.0.0.1).
+    ports:
+      - "127.0.0.1:${KONG_LOCAL_PORT:-8000}:8000"
+      - "127.0.0.1:${KONG_STATUS_LOCAL_PORT:-8100}:8100"
+    env_file: env/kong.env
+    secrets:
+      - kong_pg_password
+    tmpfs:
+      - /var/run/kong:rw,nosuid,size=256m,uid=1001,gid=1001,mode=0700
+      - /tmp:rw,noexec,nosuid,size=64m,uid=1001,gid=1001,mode=1770
+    # Resources (override in .env). memswap_limit = mem_limit: no swap; tmpfs counts against mem_limit.
+    mem_limit: ${KONG_MEMORY:-1g}
+    memswap_limit: ${KONG_MEMORY:-1g}
+    mem_reservation: ${KONG_MEMORY_RESERVATION:-512m}
+    cpus: ${KONG_CPUS:-2.0}
+    pids_limit: ${KONG_PIDS:-512}
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    healthcheck:
+      test: ["CMD", "kong", "health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    depends_on:
+      kong-migrations:
+        condition: service_completed_successfully
+    networks:
+      devops-net:
+        aliases:
+          - kong_cp
+
+  # decK (declarative config). Runs only on demand: `make diff` / `make sync`.
+  deck:
+    <<: *hardening
+    # Rebuilt from the upstream tag with patched Go modules (image/deck/Dockerfile).
+    build:
+      context: image/deck
+      args:
+        DECK_VERSION: ${DECK_VERSION:-v1.70.2}
+    image: ${IMAGE_REGISTRY:-registry.example.com/devops}/kong-deck:${DECK_VERSION:-v1.70.2}
+    container_name: kong-deck
+    restart: "no"
+    profiles:
+      - tools
+    user: "65532:65532"
+    network_mode: service:kong
+    env_file: env/deck.env
+    command: ["gateway", "diff", "/config/kong.yaml"]
+    volumes:
+      - ./config:/config:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m,uid=65532,gid=65532,mode=1770
+    # Resources (override in .env). memswap_limit = mem_limit: no swap; tmpfs counts against mem_limit.
+    mem_limit: ${DECK_MEMORY:-256m}
+    memswap_limit: ${DECK_MEMORY:-256m}
+    mem_reservation: ${DECK_MEMORY_RESERVATION:-64m}
+    cpus: ${DECK_CPUS:-0.5}
+    pids_limit: ${DECK_PIDS:-50}
+    ulimits:
+      nofile:
+        soft: 1024
+        hard: 1024
+    healthcheck:
+      disable: true
+    depends_on:
+      kong:
+        condition: service_healthy
+
+secrets:
+  # Same file the shared PostgreSQL uses to set the role's password: one source for both sides.
+  kong_pg_password:
+    file: ../postgres/secrets/kong_pg_password
+
+networks:
+  # Shared network of every devops-stacks stack: PostgreSQL (../postgres) and OpenResty (../openresty).
+  devops-net:
+    external: true

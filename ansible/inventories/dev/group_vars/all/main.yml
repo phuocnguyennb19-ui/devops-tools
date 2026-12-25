@@ -1,0 +1,32 @@
+---
+deploy_env: dev
+
+stack_enabled:
+  - postgres
+  - postgres-app
+  - valkey
+  - kafka
+  - document-db
+  - clickhouse
+  - keycloak
+  - kong
+  - metabase
+  - peerdb
+  - swagger
+  - openresty
+
+# Settings of this environment, on top of the memory profile (roles/stack/vars/size_*.yml). No secrets here.
+stack_env: {}
+#   keycloak:
+#     KC_HOSTNAME: https://id.dev.example.com
+#   metabase:
+#     MB_SITE_URL: https://metabase.dev.example.com
+#   peerdb:
+#     PEERDB_PUBLIC_URL: https://peerdb.dev.example.com
+
+app_list: []
+#   - name: users-api
+#     repo: git@gitlab.example.com:backend/users-api.git
+#     version: dev
+#     env_src: "{{ playbook_dir }}/../../env/users-api/.env"
+#     migrate: true

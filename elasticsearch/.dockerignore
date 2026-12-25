@@ -1,0 +1,4 @@
+# Only the baked-in config and image scripts enter the build context: .env, secrets/ and backups/ stay out.
+*
+!config/
+!image/bin/

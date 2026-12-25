@@ -1,0 +1,22 @@
+# Baked into the image. image/bin/kibana-entrypoint.sh copies this file to a tmpfs and appends the secret settings
+# (Elasticsearch password, encryption keys) there, so they never appear in the environment or on a command line.
+# Non-secret settings from compose (SERVER_PUBLICBASEURL, SERVER_BASEPATH...) are passed by the image's kibana-docker.
+server.name: kibana
+server.host: "0.0.0.0"
+server.port: 5601
+server.shutdownTimeout: "30s"
+
+elasticsearch.hosts: ["http://elasticsearch:9200"]
+# File-realm user with the kibana_system role, created by the Elasticsearch entrypoint from es_kibana_password.
+elasticsearch.username: "kibana-server"
+
+# Sessions: log out after 1 h idle, at most 24 h per login.
+xpack.security.session.idleTimeout: "1h"
+xpack.security.session.lifespan: "24h"
+
+# No calls home and no in-app news feed.
+telemetry.optIn: false
+telemetry.allowChangingOptInStatus: false
+newsfeed.enabled: false
+
+monitoring.ui.container.elasticsearch.enabled: true

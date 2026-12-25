@@ -1,0 +1,69 @@
+# Run from the repository root through the Makefile (make up / make config), or:
+#   docker compose -f deploy/compose/compose.yml --env-file .env <cmd>
+# Paths here are relative to this file. The fixed project name keeps the container, network attachments and the
+# openresty_openresty-cache volume identical to the layout where compose.yml sat at the repository root.
+name: openresty
+
+services:
+  openresty:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      args:
+        APP_UID: ${APP_UID:-10001}
+        APP_GID: ${APP_GID:-10001}
+
+    image: ${IMAGE_REGISTRY:-registry.example.com/devops}/openresty-gateway:1.0.0
+    container_name: openresty
+    restart: unless-stopped
+
+    ports:
+      - "${OPENRESTY_PORT:-8080}:8080"
+
+    read_only: true
+
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m,uid=${APP_UID:-10001},gid=${APP_GID:-10001},mode=1770
+
+    volumes:
+      - openresty-cache:/var/cache/nginx
+      # Config and Lua are not in the image: edit on the host, then
+      # `docker compose exec openresty openresty -t && ... openresty -s reload`.
+      - ../../config/nginx/nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro
+      - ../../config/nginx/conf.d:/usr/local/openresty/nginx/conf/conf.d:ro
+      - ../../config/nginx/whitelist:/usr/local/openresty/nginx/conf/whitelist:ro
+      - ../../config/nginx/snippets:/usr/local/openresty/nginx/conf/snippets:ro
+      - ../../config/lua:/opt/app/lua:ro
+
+    security_opt:
+      - no-new-privileges:true
+
+    cap_drop:
+      - ALL
+
+    pids_limit: 100
+    mem_limit: ${CONTAINER_MEMORY:-512m}
+    cpus: ${CONTAINER_CPUS:-1.0}
+
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+
+    networks:
+      - devops-net
+
+volumes:
+  openresty-cache:
+
+networks:
+  devops-net:
+    external: true

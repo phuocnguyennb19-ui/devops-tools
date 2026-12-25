@@ -1,0 +1,206 @@
+name: monitor-lite
+
+# .env reaches the containers as is (env_file), so a missing key would go unnoticed: stop here instead.
+x-required-env: ${DATA_SOURCE_URI:?missing in .env, run scripts/init.sh}
+
+# monitor-lite: the monitor stack without Fluent Bit. Logs reach Loki through Alloy only; alerts are evaluated by
+# Prometheus and sent to Telegram by Alertmanager.
+# Core stack: storage, alerting, UI and the log/trace pipelines. Exporters (node, cAdvisor, nginx,
+# postgres, kafka) and the Docker API proxy live in exporters/ and join this project through include,
+# so `docker compose up -d` here still deploys everything, with this folder's .env.
+include:
+  - path: exporters/compose.yml
+
+# Shared hardening for every service. Services that need more override only what they must.
+x-base: &base
+  restart: unless-stopped
+  pids_limit: 512
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "5"
+
+# Every image is built from image/<svc>.dockerfile with the stack's config baked in.
+# MONITOR_TAG is the release of the whole stack: rollback = previous MONITOR_TAG + `up -d`.
+services:
+  prometheus:
+    <<: *base
+    container_name: prometheus
+    build:
+      context: .
+      dockerfile: image/prometheus.dockerfile
+    image: monitor-lite/prometheus:${MONITOR_TAG:?set MONITOR_TAG in .env}
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION_TIME:-15d}
+      - --storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-40GB}
+      - --web.listen-address=0.0.0.0:9090
+      # Enables POST /-/reload. Port 9090 is only reachable from the monitoring network and host loopback.
+      - --web.enable-lifecycle
+      # Tempo's metrics-generator pushes span metrics and service-graph series here.
+      - --web.enable-remote-write-receiver
+      # Keeps trace IDs attached to span-metric samples, so Grafana can jump from a graph to a trace.
+      - --enable-feature=exemplar-storage
+      - --log.format=json
+    read_only: true
+    volumes:
+      - prometheus-data:/prometheus
+    ports:
+      - ${LOCAL_BIND:-127.0.0.1}:9090:9090
+    mem_limit: ${PROMETHEUS_MEMORY:-2g}
+    cpus: ${PROMETHEUS_CPUS:-1.0}
+    networks: [monitoring]
+
+  # Sends the alerts Prometheus fires to Telegram (config/alertmanager/alertmanager.yml).
+  alertmanager:
+    <<: *base
+    container_name: alertmanager
+    build:
+      context: .
+      dockerfile: image/alertmanager.dockerfile
+    image: monitor-lite/alertmanager:${MONITOR_TAG:?set MONITOR_TAG in .env}
+    # TELEGRAM_CHAT_ID; the bot token is the secret below.
+    env_file: .env
+    command:
+      - --storage.path=/alertmanager
+      - --web.listen-address=0.0.0.0:9093
+      # Single instance: turn off HA gossip instead of leaving port 9094 open.
+      - --cluster.listen-address=
+      - --log.format=json
+    read_only: true
+    tmpfs:
+      # alertmanager.yml with the chat id filled in (image/alertmanager-entrypoint.sh).
+      - /run/alertmanager:rw,noexec,nosuid,nodev,size=1m,uid=65534,gid=65534,mode=0700
+    volumes:
+      - alertmanager-data:/alertmanager
+    secrets:
+      - alertmanager_telegram_token
+    # Loopback only: no authentication, and the UI can silence alerts.
+    ports:
+      - ${LOCAL_BIND:-127.0.0.1}:9093:9093
+    mem_limit: ${ALERTMANAGER_MEMORY:-256m}
+    cpus: ${ALERTMANAGER_CPUS:-0.25}
+    networks: [monitoring]
+
+  grafana:
+    <<: *base
+    container_name: grafana
+    build:
+      context: .
+      dockerfile: image/grafana.dockerfile
+    image: monitor-lite/grafana:${MONITOR_TAG:?set MONITOR_TAG in .env}
+    env_file: .env
+    volumes:
+      - grafana-data:/var/lib/grafana
+    secrets:
+      - grafana_admin_password
+      - grafana_secret_key
+    depends_on:
+      prometheus:
+        condition: service_healthy
+      loki:
+        condition: service_started
+    # Public entry is OpenResty (conf.d/grafana.conf) -> grafana:3000 on `devops-net`; the host port is loopback
+    # only, for local access. Default 3001 because peerdb-ui already takes 127.0.0.1:3000.
+    ports:
+      - ${LOCAL_BIND:-127.0.0.1}:${GRAFANA_LOCAL_PORT:-3001}:3000
+    mem_limit: ${GRAFANA_MEMORY:-512m}
+    cpus: ${GRAFANA_CPUS:-0.5}
+    networks: [monitoring, devops-net]
+
+  loki:
+    <<: *base
+    container_name: loki
+    build:
+      context: .
+      dockerfile: image/loki.dockerfile
+    image: monitor-lite/loki:${MONITOR_TAG:?set MONITOR_TAG in .env}
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    volumes:
+      - loki-data:/loki
+    # Loopback only: Loki has no auth (tools/check_dashboards.py --loki http://127.0.0.1:3100).
+    ports:
+      - ${LOCAL_BIND:-127.0.0.1}:${LOKI_LOCAL_PORT:-3100}:3100
+    mem_limit: ${LOKI_MEMORY:-1g}
+    cpus: ${LOKI_CPUS:-1.0}
+    networks: [monitoring]
+
+  alloy:
+    <<: *base
+    container_name: alloy
+    build:
+      context: .
+      dockerfile: image/alloy.dockerfile
+    image: monitor-lite/alloy:${MONITOR_TAG:?set MONITOR_TAG in .env}
+    env_file: .env
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    volumes:
+      # Keeps read positions so a restart neither re-sends nor loses log lines.
+      - alloy-data:/var/lib/alloy/data
+    depends_on:
+      - loki
+      - docker-socket-proxy
+    mem_limit: ${ALLOY_MEMORY:-256m}
+    cpus: ${ALLOY_CPUS:-0.5}
+    networks: [monitoring, docker-api]
+
+  # Traces. Grafana is the UI (Explore > Tempo, service map); there is no separate trace UI.
+  tempo:
+    <<: *base
+    container_name: tempo
+    build:
+      context: .
+      dockerfile: image/tempo.dockerfile
+    image: monitor-lite/tempo:${MONITOR_TAG:?set MONITOR_TAG in .env}
+    read_only: true
+    volumes:
+      - tempo-data:/var/tempo
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    # Apps on `devops-net` use tempo:4317/4318. Loopback host ports for local apps and the query API;
+    # none of them authenticates.
+    ports:
+      - ${LOCAL_BIND:-127.0.0.1}:${TEMPO_LOCAL_PORT:-3200}:3200
+      - ${LOCAL_BIND:-127.0.0.1}:${TEMPO_OTLP_GRPC_LOCAL_PORT:-4317}:4317
+      - ${LOCAL_BIND:-127.0.0.1}:${TEMPO_OTLP_HTTP_LOCAL_PORT:-4318}:4318
+    mem_limit: ${TEMPO_MEMORY:-1g}
+    cpus: ${TEMPO_CPUS:-1.0}
+    networks: [monitoring, devops-net]
+
+networks:
+  monitoring:
+    name: monitor-lite
+  # Shared network of every stack (OpenResty, PostgreSQL, Kafka, ...): docker network create devops-net.
+  devops-net:
+    external: true
+  docker-api:
+    name: monitor-lite-docker-api
+    internal: true
+
+volumes:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:
+  loki-data:
+  alloy-data:
+  tempo-data:
+
+# File-based secrets are bind mounts that keep host ownership and mode: see README "Secrets".
+secrets:
+  alertmanager_telegram_token:
+    file: ./secrets/alertmanager_telegram_token
+  grafana_admin_password:
+    file: ./secrets/grafana_admin_password
+  grafana_secret_key:
+    file: ./secrets/grafana_secret_key

@@ -1,0 +1,13 @@
+---
+# Copy to inventories/<env>/group_vars/all/vault.yml, fill in, then: ansible-vault encrypt <that file>
+
+# Read access to private Go modules, used only while building app images.
+app_go_pull_token: ""
+
+# Needed only when the monitor stack is enabled (with TELEGRAM_CHAT_ID and GRAFANA_ROOT_URL in stack_env).
+stack_secrets:
+  monitor:
+    - name: alertmanager_telegram_token
+      value: ""
+      owner: "65534"
+      mode: "0400"

@@ -1,0 +1,154 @@
+# Single-node Elasticsearch 9 + optional Kibana (profile "kibana").
+# Images are built from image/*.dockerfile (upstream pinned by version + CVE fixes, README "Images and CVEs") and
+# tagged ${IMAGE_REGISTRY}/<svc>:${ELASTIC_VERSION}, the upstream version they are built FROM; a rebuild of the same
+# version keeps the replaced image as <tag>-previous for rollback (README "Image tagging"). Passwords and keys come
+# from files in secrets/ (Docker secrets), never from .env.
+# File-realm users (image/bin/elasticsearch-entrypoint.sh): admin = operators/healthcheck/backup, app = applications,
+# kibana-server = Kibana; each has its own secret. Not enforced while xpack.security.enabled is false
+# (config/elasticsearch.yml): no login on Elasticsearch or Kibana.
+name: elasticsearch
+
+# .env reaches the containers as is (env_file), so a missing key would go unnoticed: stop here instead.
+x-required-env: ${SERVER_REWRITEBASEPATH:?missing in .env, run scripts/init.sh}
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: ${LOG_MAX_SIZE:-20m}
+    max-file: ${LOG_MAX_FILE:-5}
+    tag: "{{.Name}}"
+
+x-hardening: &hardening
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+services:
+  elasticsearch:
+    <<: *hardening
+    build:
+      context: .
+      dockerfile: image/elasticsearch.dockerfile
+      args:
+        ELASTIC_VERSION: ${ELASTIC_VERSION:?set ELASTIC_VERSION in .env}
+    image: ${IMAGE_REGISTRY:-registry.example.com/devops}/elasticsearch:${ELASTIC_VERSION:?set ELASTIC_VERSION in .env}
+    container_name: elasticsearch
+    hostname: elasticsearch
+    restart: unless-stopped
+    # On SIGTERM Elasticsearch flushes and closes its shards; give it time on large indices.
+    stop_grace_period: ${ES_STOP_GRACE_PERIOD:-120s}
+    env_file: .env
+    secrets:
+      - source: es_admin_password
+        target: es_admin_password
+      - source: es_app_password
+        target: es_app_password
+      - source: es_kibana_password
+        target: es_kibana_password
+    ports:
+      # Loopback by default: services on devops-net / es-net use http://elasticsearch:9200 and need no host port.
+      # The transport port 9300 is never published (single node).
+      - "${ES_BIND_IP:-127.0.0.1}:${ES_PORT:-9200}:9200"
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+      - es-snapshots:/usr/share/elasticsearch/snapshots
+    tmpfs:
+      # Runtime config (copied from the image + users/roles with bcrypt hashes). uid/gid = elasticsearch user.
+      - /run/elasticsearch:uid=1000,gid=0,mode=0700,size=16m,noexec,nosuid,nodev
+      # ES_TMPDIR (JVM temp files) and the JVM error file.
+      - /tmp:uid=1000,gid=0,mode=0700,size=256m,noexec,nosuid,nodev
+      # path.logs: everything goes to stdout, this only takes the deprecation/slow-log files that are left.
+      - /usr/share/elasticsearch/logs:uid=1000,gid=0,mode=0700,size=64m,noexec,nosuid,nodev
+    networks:
+      - es-net
+      - devops-net
+    mem_limit: ${ES_MEM_LIMIT:?set ES_MEM_LIMIT in .env}
+    cpus: ${ES_CPUS:?set ES_CPUS in .env}
+    # Every JVM thread counts against pids_limit (~80-120 at rest in the drill, more under load and with more CPUs).
+    pids_limit: ${ES_PIDS_LIMIT:-1024}
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+      # bootstrap.memory_lock: true needs an unlimited memlock limit (no capability required).
+      memlock:
+        soft: -1
+        hard: -1
+    healthcheck:
+      test: ["CMD", "elasticsearch-healthcheck"]
+      interval: ${ES_HEALTH_INTERVAL:-15s}
+      timeout: ${ES_HEALTH_TIMEOUT:-5s}
+      retries: ${ES_HEALTH_RETRIES:-5}
+      start_period: ${ES_HEALTH_START_PERIOD:-120s}
+    logging: *default-logging
+
+  kibana:
+    <<: *hardening
+    profiles: ["kibana"]
+    build:
+      context: .
+      dockerfile: image/kibana.dockerfile
+      args:
+        ELASTIC_VERSION: ${ELASTIC_VERSION:?set ELASTIC_VERSION in .env}
+    image: ${IMAGE_REGISTRY:-registry.example.com/devops}/kibana:${ELASTIC_VERSION:?set ELASTIC_VERSION in .env}
+    container_name: kibana
+    hostname: kibana
+    restart: unless-stopped
+    env_file: .env
+    secrets:
+      - source: es_kibana_password
+        target: es_kibana_password
+      - source: kibana_encryption_key
+        target: kibana_encryption_key
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    ports:
+      # No login while Elasticsearch security is off: keep it on loopback; a reverse proxy that publishes it must
+      # authenticate users itself.
+      - "${KIBANA_BIND_IP:-127.0.0.1}:${KIBANA_PORT:-5601}:5601"
+    volumes:
+      - kibana-data:/usr/share/kibana/data
+    tmpfs:
+      # Runtime kibana.yml with the secret settings.
+      - /run/kibana:uid=1000,gid=0,mode=0700,size=1m,noexec,nosuid,nodev
+      - /tmp:uid=1000,gid=0,mode=0700,size=256m,noexec,nosuid,nodev
+    networks:
+      - es-net
+      - devops-net
+    mem_limit: ${KIBANA_MEM_LIMIT:-2g}
+    cpus: ${KIBANA_CPUS:-1.0}
+    pids_limit: ${KIBANA_PIDS_LIMIT:-512}
+    healthcheck:
+      test: ["CMD", "kibana-healthcheck"]
+      interval: ${KIBANA_HEALTH_INTERVAL:-15s}
+      timeout: ${KIBANA_HEALTH_TIMEOUT:-5s}
+      retries: ${KIBANA_HEALTH_RETRIES:-5}
+      start_period: ${KIBANA_HEALTH_START_PERIOD:-180s}
+    logging: *default-logging
+
+networks:
+  es-net:
+    driver: bridge
+  devops-net:
+    external: true
+
+volumes:
+  es-data:
+    driver: local
+  es-snapshots:
+    driver: local
+  kibana-data:
+    driver: local
+
+secrets:
+  es_admin_password:
+    file: ./secrets/es_admin_password
+  es_app_password:
+    file: ./secrets/es_app_password
+  es_kibana_password:
+    file: ./secrets/es_kibana_password
+  kibana_encryption_key:
+    file: ./secrets/kibana_encryption_key

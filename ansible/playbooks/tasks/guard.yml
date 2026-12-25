@@ -1,0 +1,14 @@
+---
+- name: Check the inventory names its environment
+  ansible.builtin.assert:
+    that: deploy_env in ['dev', 'stg', 'prod']
+    fail_msg: "Set deploy_env (dev, stg or prod) in the inventory's group_vars"
+    quiet: true
+
+- name: Require an explicit confirmation outside dev
+  ansible.builtin.assert:
+    that: deploy_env == 'dev' or ansible_check_mode or (confirm_env | default('')) == deploy_env
+    fail_msg: >-
+      This run changes {{ deploy_env }} ({{ inventory_hostname }}).
+      Review it with --check --diff, then add -e confirm_env={{ deploy_env }}
+    quiet: true

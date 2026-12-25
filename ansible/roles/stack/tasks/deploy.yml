@@ -1,0 +1,166 @@
+---
+- name: "Create the folder of {{ stack_item.name }}"
+  ansible.builtin.file:
+    path: "{{ stack_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# Same selection as tools/make-setup.sh: never env files or secret contents, except kong/env/*.env
+# (settings only). Nothing is deleted on the server.
+- name: "Copy the files of {{ stack_item.name }}"
+  ansible.posix.synchronize:
+    src: "{{ stack_src }}/{{ stack_item.src | default(stack_item.name) }}/"
+    dest: "{{ stack_dir }}/"
+    archive: false
+    recursive: true
+    links: true
+    perms: true
+    checksum: true
+    verify_host: true
+    use_ssh_args: true
+    rsync_opts:
+      - "--include=.env.example"
+      - "--include=/env/kong.env"
+      - "--include=/env/kong-migrations.env"
+      - "--include=/env/deck.env"
+      - "--exclude=secrets/"
+      - "--exclude=.env"
+      - "--exclude=.env.*"
+      - "--exclude=*.env"
+      - "--exclude=*.pem"
+      - "--exclude=*.key"
+      - "--exclude=*.p12"
+      - "--exclude=*.jks"
+      - "--exclude=*.bak"
+      - "--exclude=/backups/"
+      - "--exclude=/reports/"
+      - "--exclude=/.build/"
+      - "--exclude=/.scannerwork/"
+      - "--exclude=.deploy-history"
+      - "--exclude=.DS_Store"
+  register: stack_files
+
+# Not left to rsync, which would open it to the mode it has on the controller.
+- name: "Create the secrets folder of {{ stack_item.name }}"
+  ansible.builtin.file:
+    path: "{{ stack_dir }}/secrets"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: "Write the vault secrets of {{ stack_item.name }}"
+  ansible.builtin.copy:
+    content: "{{ stack_secret.value }}"
+    dest: "{{ stack_dir }}/secrets/{{ stack_secret.name }}"
+    owner: "{{ stack_secret.owner | default('root') }}"
+    group: root
+    mode: "{{ stack_secret.mode | default('0444') }}"
+  loop: "{{ stack_secrets[stack_item.name] | default([]) }}"
+  loop_control:
+    loop_var: stack_secret
+    label: "{{ stack_secret.name }}"
+  no_log: true
+  register: stack_secret_files
+
+# Creates .env and the missing secrets; never overwrites an existing value.
+- name: "Run scripts/init.sh of {{ stack_item.name }}"
+  ansible.builtin.command:
+    argv: "{{ ['scripts/init.sh'] + stack_init_args }}"
+    chdir: "{{ stack_dir }}"
+  vars:
+    # monitor takes the list of databases to scrape, the other stacks only a switch.
+    stack_own_db_here: "{{ stack_own_db | intersect(stack_enabled) }}"
+    stack_init_args: >-
+      {{ (['--own-db'] + stack_own_db_here) if stack_item.name == 'monitor' and stack_own_db_here
+         else ['--own-db'] if stack_item.name in stack_own_db else [] }}
+  register: stack_init
+  changed_when: (stack_init.stdout ~ stack_init.stderr) is search('created|added to|updated from')
+  when: not ansible_check_mode
+
+- name: "Look for the .env of {{ stack_item.name }}"
+  ansible.builtin.stat:
+    path: "{{ stack_dir }}/.env"
+  register: stack_dotenv
+
+- name: "Set the .env values of {{ stack_item.name }}"
+  ansible.builtin.lineinfile:
+    path: "{{ stack_dir }}/.env"
+    regexp: "^{{ stack_setting.key | regex_escape }}="
+    line: "{{ stack_setting.key }}={{ stack_setting.value }}"
+    mode: "0600"
+  loop: "{{ stack_size_env[stack_item.name] | default({}) | combine(stack_env[stack_item.name] | default({})) | dict2items }}"
+  loop_control:
+    loop_var: stack_setting
+    label: "{{ stack_setting.key }}"
+  # Missing only in a check-mode run before the first deploy.
+  when: stack_dotenv.stat.exists
+
+- name: "List the images of {{ stack_item.name }}"
+  ansible.builtin.command:
+    argv: "{{ stack_compose + ['config', '--images'] + stack_item.services | default([]) }}"
+    chdir: "{{ stack_dir }}"
+  register: stack_images
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: "Look for the images of {{ stack_item.name }}"
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'image', 'inspect', '--format', 'found'] + stack_images.stdout_lines | unique }}"
+  register: stack_images_check
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode
+
+# Images are tagged per release, so a tag is built once. New tag: stack_env. Same tag again: -e rebuild=true.
+# Apart from the start below, so that only downloads are retried, never an unhealthy container.
+- name: "Build the images of {{ stack_item.name }}"
+  ansible.builtin.command:
+    argv: "{{ stack_compose + ['build'] + stack_item.services | default([]) }}"
+    chdir: "{{ stack_dir }}"
+  register: stack_build
+  retries: 4
+  delay: 20
+  until: stack_build.rc == 0
+  changed_when: true
+  when:
+    - not ansible_check_mode
+    - stack_images_check.rc != 0 or rebuild | default(false) | bool
+
+- name: "Run the checks before starting {{ stack_item.name }}"
+  ansible.builtin.command:
+    argv: "{{ stack_command }}"
+    chdir: "{{ stack_dir }}"
+  loop: "{{ stack_item.before | default([]) }}"
+  loop_control:
+    loop_var: stack_command
+    label: "{{ stack_command | join(' ') }}"
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: "Start {{ stack_item.name }}"
+  community.docker.docker_compose_v2:
+    project_src: "{{ stack_dir }}/{{ stack_item.compose_dir | default('') }}"
+    env_files: ["{{ stack_dir }}/.env"]
+    services: "{{ stack_item.services | default([]) }}"
+    build: never
+    recreate: "{{ 'always' if stack_must_recreate else 'auto' }}"
+    wait: true
+    wait_timeout: "{{ stack_wait_timeout }}"
+  vars:
+    stack_must_recreate: >-
+      {{ stack_secret_files is changed or (stack_item.recreate | default(false) and stack_files is changed) }}
+  when: not ansible_check_mode
+
+- name: "Run the steps after starting {{ stack_item.name }}"
+  ansible.builtin.command:
+    argv: "{{ stack_command }}"
+    chdir: "{{ stack_dir }}"
+  loop: "{{ stack_item.after | default([]) }}"
+  loop_control:
+    loop_var: stack_command
+    label: "{{ stack_command | join(' ') }}"
+  changed_when: false
+  when: not ansible_check_mode

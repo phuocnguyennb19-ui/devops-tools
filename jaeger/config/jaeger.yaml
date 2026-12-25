@@ -1,0 +1,53 @@
+# Jaeger v2 (OpenTelemetry Collector based) with in-memory span storage: traces are lost on every restart and the oldest are dropped past the limit.
+# Baked into the image (image/jaeger.dockerfile): a change = a rebuild. ${env:...} comes from compose.
+service:
+  extensions: [jaeger_storage, jaeger_query, healthcheckv2]
+  pipelines:
+    traces:
+      receivers: [otlp, zipkin]
+      processors: [batch]
+      exporters: [jaeger_storage_exporter]
+  telemetry:
+    logs:
+      level: ${env:JAEGER_LOG_LEVEL:-info}
+      encoding: json
+
+extensions:
+  healthcheckv2:
+    use_v2: true
+    http:
+      endpoint: 0.0.0.0:13133
+
+  jaeger_query:
+    storage:
+      traces: memstore
+    # ../openresty proxies <host>/jaeger/ui/ here without stripping the prefix.
+    base_path: ${env:JAEGER_BASE_PATH:-/jaeger/ui}
+    http:
+      endpoint: 0.0.0.0:16686
+    grpc:
+      endpoint: 0.0.0.0:16685
+
+  jaeger_storage:
+    backends:
+      memstore:
+        memory:
+          max_traces: ${env:JAEGER_MEMORY_MAX_TRACES:-10000}
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+  # Zipkin receiver.
+  zipkin:
+    endpoint: 0.0.0.0:9411
+
+processors:
+  batch:
+
+exporters:
+  jaeger_storage_exporter:
+    trace_storage: memstore

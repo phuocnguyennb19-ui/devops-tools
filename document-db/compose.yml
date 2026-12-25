@@ -1,0 +1,244 @@
+# MongoDB 7 replica set (primary + secondary + arbiter), the local stand-in for AWS DocumentDB, plus Compass Web,
+# on the external network devops-net. Images are built from image/*.dockerfile (upstream pinned by version + CVE fixes, README "Images
+# and CVEs") and tagged ${IMAGE_REGISTRY}/<svc>:${DOCUMENTDB_STACK_TAG}: build a new tag for every change, roll
+# back by setting the previous tag. Every service reads this folder's .env (env_file): passwords,
+# the replica-set key and the TLS key come only from files in secrets/ (scripts/init.sh creates them).
+# mongod accepts TLS and plaintext clients; members use TLS between themselves (preferTLS, stack CA in secrets/documentdb_tls_ca); clients authenticate
+# with SCRAM, members with the keyfile.
+name: documentdb-stack
+
+# .env reaches the containers as is (env_file), so a missing key would go unnoticed: stop here instead.
+x-required-env: ${MONGO_INITDB_ROOT_USERNAME:?missing in .env, run scripts/init.sh}
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: ${LOG_MAX_SIZE:-20m}
+    max-file: ${LOG_MAX_FILE:-5}
+    tag: "{{.Name}}"
+
+x-hardening: &hardening
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+# Shared by the three mongod nodes. uid 999 = mongodb in the image: running as it from the start means the
+# entrypoint needs no chown/gosu, so every capability can be dropped.
+x-mongod: &mongod
+  <<: *hardening
+  build:
+    context: .
+    dockerfile: image/mongo.dockerfile
+  image: ${IMAGE_REGISTRY:-registry.example.com/devops}/documentdb:${DOCUMENTDB_STACK_TAG:?set DOCUMENTDB_STACK_TAG in .env}
+  user: "999:999"
+  restart: unless-stopped
+  stop_grace_period: ${DOCUMENTDB_STOP_GRACE_PERIOD:-60s}
+  # Arbiter command; the data nodes repeat it with --wiredTigerCacheSizeGB.
+  # Static settings: config/mongod.conf.
+  command:
+    - mongod
+    - --config
+    - /etc/documentdb/mongod.conf
+    - --replSet
+    - ${DOCUMENTDB_REPLSET:?}
+  env_file: .env
+  secrets:
+    - documentdb_keyfile
+    - documentdb_tls_ca
+    - documentdb_tls_server
+  tmpfs:
+    # 0400 copies of the keyfile and TLS key (owned by uid 999), written by documentdb-entrypoint.
+    - /run/documentdb:rw,noexec,nosuid,size=1m,uid=999,gid=999,mode=0700
+    # entrypoint temp config, mongod unix socket, mongosh logs.
+    - /tmp:rw,noexec,nosuid,size=64m,uid=999,gid=999,mode=1770
+    # Declared VOLUME in the upstream image; unused by a replica-set member, kept off anonymous volumes.
+    - /data/configdb:rw,noexec,nosuid,size=1m,uid=999,gid=999,mode=0700
+  networks:
+    - documentdb-net
+    - devops-net
+  pids_limit: ${DOCUMENTDB_PIDS_LIMIT:-512}
+  ulimits:
+    nofile:
+      soft: 64000
+      hard: 64000
+  healthcheck:
+    test: ["CMD", "documentdb-healthcheck"]
+    interval: ${DOCUMENTDB_HEALTH_INTERVAL:-15s}
+    timeout: ${DOCUMENTDB_HEALTH_TIMEOUT:-10s}
+    retries: ${DOCUMENTDB_HEALTH_RETRIES:-10}
+    start_period: ${DOCUMENTDB_HEALTH_START_PERIOD:-40s}
+  logging: *default-logging
+
+services:
+  documentdb-primary:
+    <<: *mongod
+    container_name: documentdb-primary
+    hostname: documentdb-primary
+    command:
+      - mongod
+      - --config
+      - /etc/documentdb/mongod.conf
+      - --replSet
+      - ${DOCUMENTDB_REPLSET:?}
+      - --wiredTigerCacheSizeGB
+      - ${DOCUMENTDB_WT_CACHE_GB:?}
+    secrets:
+      - documentdb_keyfile
+      - documentdb_tls_ca
+      - documentdb_tls_server
+      - documentdb_root_password
+    ports:
+      # Loopback by default. From the host only a direct connection works (the members advertise container
+      # names): mongodb://127.0.0.1:27017/?directConnection=true&tls=true&tlsCAFile=secrets/documentdb_tls_ca
+      - "${DOCUMENTDB_BIND_IP:-127.0.0.1}:${DOCUMENTDB_PRIMARY_PORT:?}:27017"
+    volumes:
+      - documentdb-primary-data:/data/db
+      - ./config/mongod.conf:/etc/documentdb/mongod.conf:ro
+    mem_limit: ${DOCUMENTDB_MEM_LIMIT:?}
+    memswap_limit: ${DOCUMENTDB_MEM_LIMIT:?}
+    cpus: ${DOCUMENTDB_CPUS:?}
+
+  documentdb-secondary:
+    <<: *mongod
+    container_name: documentdb-secondary
+    hostname: documentdb-secondary
+    command:
+      - mongod
+      - --config
+      - /etc/documentdb/mongod.conf
+      - --replSet
+      - ${DOCUMENTDB_REPLSET:?}
+      - --wiredTigerCacheSizeGB
+      - ${DOCUMENTDB_WT_CACHE_GB:?}
+    # No root user here: initial sync copies the users from the primary. scripts/backup.sh dumps from this node
+    # as the "backup" user.
+    secrets:
+      - documentdb_keyfile
+      - documentdb_tls_ca
+      - documentdb_tls_server
+      - documentdb_backup_password
+    ports:
+      - "${DOCUMENTDB_BIND_IP:-127.0.0.1}:${DOCUMENTDB_SECONDARY_PORT:?}:27017"
+    volumes:
+      - documentdb-secondary-data:/data/db
+      - ./config/mongod.conf:/etc/documentdb/mongod.conf:ro
+    mem_limit: ${DOCUMENTDB_MEM_LIMIT:?}
+    memswap_limit: ${DOCUMENTDB_MEM_LIMIT:?}
+    cpus: ${DOCUMENTDB_CPUS:?}
+
+  documentdb-arbiter:
+    <<: *mongod
+    container_name: documentdb-arbiter
+    hostname: documentdb-arbiter
+    # Votes in elections, holds no data; not published.
+    volumes:
+      - documentdb-arbiter-data:/data/db
+      - ./config/mongod.conf:/etc/documentdb/mongod.conf:ro
+    mem_limit: ${DOCUMENTDB_ARBITER_MEM_LIMIT:-512m}
+    memswap_limit: ${DOCUMENTDB_ARBITER_MEM_LIMIT:-512m}
+    cpus: ${DOCUMENTDB_ARBITER_CPUS:-0.25}
+
+  # One-shot on every `up`: rs.initiate if needed, then the users compass and backup
+  # (image/bin/documentdb-rs-init.sh).
+  documentdb-init:
+    <<: *hardening
+    image: ${IMAGE_REGISTRY:-registry.example.com/devops}/documentdb:${DOCUMENTDB_STACK_TAG:?set DOCUMENTDB_STACK_TAG in .env}
+    container_name: documentdb-init
+    user: "999:999"
+    restart: "no"
+    entrypoint: ["documentdb-rs-init"]
+    command: []
+    env_file: .env
+    secrets:
+      - documentdb_tls_ca
+      - documentdb_root_password
+      - documentdb_compass_password
+      - documentdb_backup_password
+      - documentdb_peerdb_password
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m,uid=999,gid=999,mode=1770
+    depends_on:
+      documentdb-primary:
+        condition: service_healthy
+      documentdb-secondary:
+        condition: service_healthy
+      documentdb-arbiter:
+        condition: service_healthy
+    networks:
+      - documentdb-net
+    mem_limit: 256m
+    cpus: 0.25
+    pids_limit: 128
+    healthcheck:
+      disable: true
+    logging: *default-logging
+
+  # ../openresty (site mongo.example.com) proxies to documentdb-compass:8080.
+  documentdb-compass:
+    <<: *hardening
+    build:
+      context: .
+      dockerfile: image/compass-web.dockerfile
+    image: ${IMAGE_REGISTRY:-registry.example.com/devops}/compass-web:${DOCUMENTDB_STACK_TAG:?set DOCUMENTDB_STACK_TAG in .env}
+    container_name: documentdb-compass
+    restart: unless-stopped
+    env_file: .env
+    secrets:
+      - documentdb_tls_ca
+      - documentdb_compass_password
+      - compass_basic_auth_password
+      - compass_session_secret
+      - compass_oidc_client_secret
+    depends_on:
+      documentdb-init:
+        condition: service_completed_successfully
+    ports:
+      # Loopback by default: publish through ../openresty, not directly.
+      - "${COMPASS_BIND_IP:-127.0.0.1}:${COMPASS_PORT:?}:8080"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m,uid=1000,gid=1000,mode=1770
+    networks:
+      - documentdb-net
+      - devops-net
+    mem_limit: ${COMPASS_MEM_LIMIT:-512m}
+    cpus: ${COMPASS_CPUS:-0.5}
+    pids_limit: 256
+    logging: *default-logging
+
+networks:
+  documentdb-net:
+    driver: bridge
+  devops-net:
+    external: true
+
+volumes:
+  documentdb-primary-data:
+    driver: local
+  documentdb-secondary-data:
+    driver: local
+  documentdb-arbiter-data:
+    driver: local
+
+secrets:
+  documentdb_keyfile:
+    file: ./secrets/documentdb_keyfile
+  documentdb_tls_ca:
+    file: ./secrets/documentdb_tls_ca
+  documentdb_tls_server:
+    file: ./secrets/documentdb_tls_server
+  documentdb_root_password:
+    file: ./secrets/documentdb_root_password
+  documentdb_compass_password:
+    file: ./secrets/documentdb_compass_password
+  documentdb_backup_password:
+    file: ./secrets/documentdb_backup_password
+  documentdb_peerdb_password:
+    file: ./secrets/documentdb_peerdb_password
+  compass_basic_auth_password:
+    file: ./secrets/compass_basic_auth_password
+  compass_session_secret:
+    file: ./secrets/compass_session_secret
+  compass_oidc_client_secret:
+    file: ./secrets/compass_oidc_client_secret

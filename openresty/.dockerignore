@@ -1,0 +1,3 @@
+# The Dockerfile copies nothing from the build context (config and Lua are mounted at runtime, see README.md).
+# Send an empty context: secrets, docs and manifests never reach the builder or its cache.
+*

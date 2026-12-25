@@ -1,0 +1,6 @@
+# Filer metadata store, mounted read-only by compose.yml at /etc/seaweedfs/filer.toml. Same store and path as the
+# built-in default. Changing the store does not move the existing metadata: the objects would become unreachable.
+# Every store: `docker compose exec seaweedfs weed scaffold -config=filer`
+[leveldb2]
+enabled = true
+dir = "/data/filerldb2"

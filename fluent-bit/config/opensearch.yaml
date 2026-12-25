@@ -1,0 +1,50 @@
+includes:
+  - pipeline.yaml
+
+env:
+  - name: OUTPUT_PASSWORD
+    uri: file:///run/secrets/output_password
+
+pipeline:
+  outputs:
+    - name: opensearch
+      alias: logs
+      match: logs.*
+      host: opensearch
+      port: 9200
+      tls: on
+      tls.verify: on
+      tls.ca_file: /run/secrets/output_ca_crt
+      http_user: fluentbit
+      http_passwd: ${OUTPUT_PASSWORD}
+      suppress_type_name: on
+      logstash_format: on
+      logstash_prefix: docker-logs
+      # Same _id on a retry = no duplicates; nanoseconds keep two equal lines apart.
+      generate_id: on
+      time_key_nanos: on
+      compress: gzip
+      # Retry for as long as the output is down, but do not get stuck on a record the index rejects.
+      retry_limit: no_limits
+      drop_unrecoverable_records: on
+      storage.total_limit_size: 1G
+
+    - name: opensearch
+      alias: metrics
+      match: metrics.*
+      host: opensearch
+      port: 9200
+      tls: on
+      tls.verify: on
+      tls.ca_file: /run/secrets/output_ca_crt
+      http_user: fluentbit
+      http_passwd: ${OUTPUT_PASSWORD}
+      suppress_type_name: on
+      logstash_format: on
+      logstash_prefix: docker-metrics
+      generate_id: on
+      time_key_nanos: on
+      compress: gzip
+      retry_limit: no_limits
+      drop_unrecoverable_records: on
+      storage.total_limit_size: 200M

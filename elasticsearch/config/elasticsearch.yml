@@ -1,0 +1,39 @@
+# Baked into the image (a change = a rebuild, see README "Image tagging"). image/bin/elasticsearch-entrypoint.sh
+# copies the image's config directory, this file included, to a tmpfs and adds the file-realm users and roles there.
+# ${VAR} values come from the environment; the entrypoint validates them and sets their defaults.
+cluster.name: ${ES_CLUSTER_NAME}
+node.name: elasticsearch
+network.host: 0.0.0.0
+discovery.type: single-node
+
+path.data: /usr/share/elasticsearch/data
+path.logs: /usr/share/elasticsearch/logs
+# Target of the snapshot repository used by scripts/backup.sh and restore.sh (volume es-snapshots).
+path.repo: ["/usr/share/elasticsearch/snapshots"]
+# Lock the heap in RAM (compose sets ulimit memlock=-1): swapping the JVM heap stalls the node.
+bootstrap.memory_lock: true
+
+# --- Security ---------------------------------------------------------------------------------------------------
+# Login is off: every client that reaches port 9200 (and every Kibana visitor) has full access without a password.
+# Users, roles and secrets are still set up by the entrypoint but not enforced; set to true and rebuild to restore login.
+xpack.security.enabled: false
+# No enrollment tokens and no auto-generated TLS: users and passwords come only from secrets/.
+xpack.security.enrollment.enabled: false
+# No TLS (README "Known limitations"): HTTP is reachable only on es-net / devops-net and host loopback; the
+# transport port 9300 is not published and single-node discovery never joins another node.
+xpack.security.http.ssl.enabled: false
+xpack.security.transport.ssl.enabled: false
+# file realm first (users written by the entrypoint from secrets), native realm for users created in Kibana.
+# The reserved realm (elastic, kibana_system...) stays enabled but has no password: nobody can log in as elastic.
+xpack.security.authc.realms.file.file1.order: 0
+xpack.security.authc.realms.native.native1.order: 1
+# No security audit trail: it needs a Platinum license (on Basic, Elasticsearch logs "Auditing logging is DISABLED").
+# Failed logins still show as 401 responses in the reverse proxy logs.
+
+# --- Hardening / footprint --------------------------------------------------------------------------------------
+# Deleting indices needs explicit names (no _all or wildcards).
+action.destructive_requires_name: true
+# No outbound calls to Elastic's GeoIP download service.
+ingest.geoip.downloader.enabled: false
+# Machine learning runs native processes outside the heap; off unless ES_ML_ENABLED=true.
+xpack.ml.enabled: ${ES_ML_ENABLED}

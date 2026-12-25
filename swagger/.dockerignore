@@ -1,0 +1,4 @@
+# Only the files baked into the image enter the build context: .env and config/ (mounted at runtime) stay out.
+*
+!image/nginx.conf
+!image/swagger-initializer.js

@@ -1,0 +1,84 @@
+// Ships stdout/stderr of every container on this host to Loki.
+// Docker API access goes through docker-socket-proxy (read-only, containers endpoint only).
+
+logging {
+  level  = "info"
+  format = "json"
+}
+
+discovery.docker "containers" {
+  host             = "tcp://docker-socket-proxy:2375"
+  refresh_interval = "15s"
+}
+
+discovery.relabel "containers" {
+  targets = []
+
+  // job="docker": logs Alloy reads from container stdout/stderr.
+  rule {
+    target_label = "job"
+    replacement  = "docker"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    target_label  = "compose_project"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_log_stream"]
+    target_label  = "stream"
+  }
+}
+
+loki.source.docker "containers" {
+  host             = "tcp://docker-socket-proxy:2375"
+  targets          = discovery.docker.containers.targets
+  relabel_rules    = discovery.relabel.containers.rules
+  refresh_interval = "15s"
+  forward_to       = [loki.process.containers.receiver]
+}
+
+loki.process "containers" {
+  // OpenResty writes one JSON object per access-log line; promote only low-cardinality fields.
+  stage.match {
+    selector = "{service=\"openresty\"}"
+
+    stage.json {
+      expressions = { status = "status" }
+    }
+
+    // "502" -> status_class="5"
+    stage.regex {
+      source     = "status"
+      expression = "^(?P<status_class>[1-5])\\d\\d$"
+    }
+
+    stage.labels {
+      values = { status_class = "" }
+    }
+  }
+
+  forward_to = [loki.write.default.receiver]
+}
+
+loki.write "default" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+
+  external_labels = {
+    host = sys.env("MONITOR_HOST"),
+  }
+}

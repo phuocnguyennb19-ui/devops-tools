@@ -1,0 +1,7 @@
+## Container overrides of the image's jvm.options (the heap comes from ES_HEAP_SIZE, set by the entrypoint).
+## The root filesystem is read-only and logs/ is a small tmpfs: GC logs go to stderr at warning level instead of
+## 32 x 64 MB files, and no multi-GB heap dump is written on OutOfMemoryError (the JVM still exits on it).
+-Xlog:disable
+-Xlog:all=warning:stderr:utctime,level,tags
+-XX:-HeapDumpOnOutOfMemoryError
+-XX:ErrorFile=/tmp/hs_err_pid%p.log

@@ -1,0 +1,10 @@
+---
+- name: Prepare Docker hosts
+  hosts: docker_hosts
+  become: true
+  serial: 1
+  pre_tasks:
+    - name: Check the target environment
+      ansible.builtin.import_tasks: tasks/guard.yml
+  roles:
+    - docker_host

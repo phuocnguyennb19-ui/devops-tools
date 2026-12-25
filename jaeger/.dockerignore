@@ -1,0 +1,3 @@
+# Only the files baked into the image enter the build context: never .env.
+*
+!config/jaeger.yaml

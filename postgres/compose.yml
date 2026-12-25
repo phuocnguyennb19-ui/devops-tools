@@ -1,0 +1,116 @@
+# Single-node PostgreSQL on the external network devops-net, shared by every stack in devops-stacks/ that
+# needs a database (kong, peerdb + Temporal, keycloak, metabase, monitor's postgres-exporter). Each one gets its
+# own role and database from scripts/provision.sh; the role passwords live only in ./secrets and the clients
+# mount them.
+# The image is built from image/postgres.dockerfile (upstream pinned by version + CVE fixes, README
+# "Images and CVEs") and tagged ${IMAGE_REGISTRY}/postgres:${POSTGRES_STACK_TAG}: build a new tag for
+# every change, roll back by setting the previous tag. .env serves both compose interpolation and the
+# container's env_file; the postgres entrypoint ignores the helper variables (ports, limits, tags).
+name: postgres-stack
+
+# .env reaches the containers as is (env_file), so a missing key would go unnoticed: stop here instead.
+x-required-env: ${POSTGRES_PASSWORD_FILE:?missing in .env, run scripts/init.sh}
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: ${LOG_MAX_SIZE:-20m}
+    max-file: ${LOG_MAX_FILE:-5}
+    tag: "{{.Name}}"
+
+services:
+  postgres:
+    build:
+      context: .
+      dockerfile: image/postgres.dockerfile
+    image: ${IMAGE_REGISTRY:-registry.example.com/devops}/postgres:${POSTGRES_STACK_TAG:?set POSTGRES_STACK_TAG in .env}
+    container_name: postgres
+    hostname: postgres
+    # uid 70 = postgres in the Alpine image. Running as it from the start means the entrypoint needs no
+    # chown/setuid, so every capability can be dropped.
+    user: "70:70"
+    restart: unless-stopped
+    # Room for a clean shutdown (checkpoint) before SIGKILL.
+    stop_grace_period: ${POSTGRES_STOP_GRACE_PERIOD:-60s}
+    # Static settings: config/postgresql.conf. The flags below come from .env and win over it.
+    command:
+      - postgres
+      - -c
+      - config_file=/etc/postgresql/postgresql.conf
+      - -c
+      - max_connections=${POSTGRES_MAX_CONNECTIONS:-400}
+      - -c
+      - shared_buffers=${POSTGRES_SHARED_BUFFERS:-256MB}
+      - -c
+      - effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-768MB}
+      - -c
+      - log_min_duration_statement=${POSTGRES_LOG_MIN_DURATION_MS:-1000}
+    # .env is passed to the container at runtime (never copied into the image: .dockerignore excludes
+    # everything). It must hold no secret: env_file values show up in `docker inspect`.
+    env_file: .env
+    secrets:
+      - postgres_superuser_password
+      # Read only by scripts/provision.sh (psql \set) to set each application role's password.
+      - kong_pg_password
+      - peerdb_catalog_password
+      - temporal_db_password
+      - postgres_exporter_password
+      - keycloak_db_password
+      - metabase_db_password
+    ports:
+      # Loopback by default: clients on devops-net use postgres:5432. Widen the bind address only
+      # together with a firewall rule for the client networks.
+      - "${POSTGRES_BIND_IP:-127.0.0.1}:${POSTGRES_PORT:?}:5432"
+    volumes:
+      # postgres 18+ keeps PGDATA in /var/lib/postgresql/<major>/docker: mount the parent directory.
+      - postgres-data:/var/lib/postgresql
+      - ./config/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+    tmpfs:
+      - /var/run/postgresql:rw,noexec,nosuid,size=8m,uid=70,gid=70,mode=0775
+      - /tmp:rw,noexec,nosuid,size=64m,uid=70,gid=70,mode=1770
+    shm_size: ${POSTGRES_SHM_SIZE:-256m}
+    networks:
+      - devops-net
+    mem_limit: ${POSTGRES_MEM_LIMIT:?}
+    memswap_limit: ${POSTGRES_MEM_LIMIT:?}
+    cpus: ${POSTGRES_CPUS:?}
+    pids_limit: ${POSTGRES_PIDS_LIMIT:-300}
+    ulimits:
+      nofile:
+        soft: 8192
+        hard: 8192
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: ${POSTGRES_HEALTH_INTERVAL:-10s}
+      timeout: ${POSTGRES_HEALTH_TIMEOUT:-5s}
+      retries: ${POSTGRES_HEALTH_RETRIES:-10}
+      start_period: ${POSTGRES_HEALTH_START_PERIOD:-30s}
+    logging: *default-logging
+
+networks:
+  devops-net:
+    external: true
+
+volumes:
+  postgres-data:
+    driver: local
+
+secrets:
+  postgres_superuser_password:
+    file: ./secrets/postgres_superuser_password
+  kong_pg_password:
+    file: ./secrets/kong_pg_password
+  peerdb_catalog_password:
+    file: ./secrets/peerdb_catalog_password
+  temporal_db_password:
+    file: ./secrets/temporal_db_password
+  postgres_exporter_password:
+    file: ./secrets/postgres_exporter_password
+  keycloak_db_password:
+    file: ./secrets/keycloak_db_password
+  metabase_db_password:
+    file: ./secrets/metabase_db_password

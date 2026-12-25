@@ -1,0 +1,5 @@
+# Build context holds only what the Dockerfiles COPY: never .env, secrets/, backups/ or reports/.
+*
+!image/file-env.sh
+!image/temporal-run.sh
+!image/buf.gen.flow.yaml

@@ -1,0 +1,33 @@
+# LOCAL ONLY, never on UAT or production: MongoDB without access control. Opt in explicitly:
+#   docker compose -f compose.yml -f compose.noauth.yml up -d
+# Anyone who can reach port 27017 (this host, every container on devops-net) can read, write and drop everything.
+#
+# security.transitionToAuth keeps the keyfile and the users, so documentdb-init, Compass, backup.sh and clients that
+# send a password work unchanged, but mongod no longer enforces access control. It must come from a config file:
+# as a flag it breaks the first start, where the upstream entrypoint removes --keyFile but not --transitionToAuth.
+x-noauth-entrypoint: &noauth-entrypoint
+  - sh
+  - -c
+  - |
+    set -eu
+    # The command is `mongod --config <file> ...`: same file plus transitionToAuth.
+    sed 's/^security:$$/security:\n  transitionToAuth: true/' "$$3" > /run/documentdb/noauth.yml
+    grep -q transitionToAuth /run/documentdb/noauth.yml
+    shift 3
+    exec documentdb-entrypoint mongod --config /run/documentdb/noauth.yml "$$@"
+  - noauth
+
+services:
+  documentdb-primary:
+    entrypoint: *noauth-entrypoint
+    # Always loopback here, whatever DOCUMENTDB_BIND_IP says.
+    ports: !override
+      - "127.0.0.1:${DOCUMENTDB_PRIMARY_PORT:-27017}:27017"
+
+  documentdb-secondary:
+    entrypoint: *noauth-entrypoint
+    ports: !override
+      - "127.0.0.1:${DOCUMENTDB_SECONDARY_PORT:-27018}:27017"
+
+  documentdb-arbiter:
+    entrypoint: *noauth-entrypoint

@@ -1,0 +1,27 @@
+---
+# Shared by every stack and by the apps (external network in their compose files).
+docker_host_network: devops-net
+
+docker_host_packages:
+  - docker-ce
+  - docker-ce-cli
+  - containerd.io
+  - docker-buildx-plugin
+  - docker-compose-plugin
+
+# Used by the stacks' own scripts and by rsync over SSH.
+docker_host_tools:
+  - ca-certificates
+  - curl
+  - make
+  - openssl
+  - python3
+  - python3-debian
+  - rsync
+
+# Images are built on the host, next to the running containers: swap absorbs the build peaks.
+# Only created on a host without swap; 0 = never.
+docker_host_swap_mb: 8192
+
+# Minimum required by OpenSearch and Elasticsearch.
+docker_host_max_map_count: 262144

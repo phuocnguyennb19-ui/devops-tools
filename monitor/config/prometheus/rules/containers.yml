@@ -1,0 +1,85 @@
+# Container resources from cAdvisor. Severity contract and annotations: see node.yml.
+# cAdvisor drops a container's series when it stops, so an absent series means "gone", not
+# "down": a stopped container is caught by TargetDown (stack services) or by the service's own
+# alerts (NginxDown, PostgresDown, ...), not here.
+# Limit-based alerts only exist for containers that have mem_limit / cpus set.
+
+groups:
+  - name: containers
+    rules:
+      - alert: ContainerRestarting
+        expr: max by (name) (changes(container_start_time_seconds{name!=""}[15m])) >= 2
+        labels:
+          severity: warning
+        annotations:
+          summary: "Container {{ $labels.name }} restarted {{ $value }} times in 15m."
+          description: "Crash loop or failing healthcheck; the Logs dashboard shows its last lines."
+          runbook: docs/runbooks.md#containerrestarting
+          dashboard: Monitor / Containers
+
+      - alert: ContainerRestarting
+        expr: max by (name) (changes(container_start_time_seconds{name!=""}[15m])) >= 5
+        labels:
+          severity: critical
+        annotations:
+          summary: "Container {{ $labels.name }} is crash-looping ({{ $value }} restarts in 15m)."
+          description: "Crash loop or failing healthcheck; the Logs dashboard shows its last lines."
+          runbook: docs/runbooks.md#containerrestarting
+          dashboard: Monitor / Containers
+
+      - alert: ContainerOomKilled
+        expr: max by (name) (increase(container_oom_events_total{name!=""}[15m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Container {{ $labels.name }} was OOM-killed."
+          description: "{{ $value | humanize }} OOM events in 15m: its memory limit is too low or it leaks."
+          runbook: docs/runbooks.md#containeroomkilled
+          dashboard: Monitor / Containers
+
+      # Working set is what the kernel counts against the limit (cache that cannot be dropped).
+      - alert: ContainerMemoryNearLimit
+        expr: |
+          max by (name) (
+            container_memory_working_set_bytes{name!=""}
+              / (container_spec_memory_limit_bytes{name!=""} > 0)
+          ) > 0.90
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Container {{ $labels.name }} uses > 90% of its memory limit."
+          description: "{{ $value | humanizePercentage }} of the limit."
+          runbook: docs/runbooks.md#containermemorynearlimit
+          dashboard: Monitor / Containers
+
+      - alert: ContainerMemoryNearLimit
+        expr: |
+          max by (name) (
+            container_memory_working_set_bytes{name!=""}
+              / (container_spec_memory_limit_bytes{name!=""} > 0)
+          ) > 0.97
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Container {{ $labels.name }} is at its memory limit: OOM kill is imminent."
+          description: "{{ $value | humanizePercentage }} of the limit."
+          runbook: docs/runbooks.md#containermemorynearlimit
+          dashboard: Monitor / Containers
+
+      # Throttling is the CPU-limit symptom: requests get slower even when the host is idle.
+      - alert: ContainerCpuThrottled
+        expr: |
+          max by (name) (
+            rate(container_cpu_cfs_throttled_periods_total{name!=""}[5m])
+              / rate(container_cpu_cfs_periods_total{name!=""}[5m])
+          ) > 0.25
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Container {{ $labels.name }} is CPU-throttled in > 25% of periods."
+          description: "Throttled in {{ $value | humanizePercentage }} of CFS periods: raise `cpus` or find the hot loop."
+          runbook: docs/runbooks.md#containercputhrottled
+          dashboard: Monitor / Containers

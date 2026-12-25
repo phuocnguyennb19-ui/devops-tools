@@ -1,0 +1,6 @@
+# Only the image scripts and the plugin sources enter the build context: .env and secrets/ stay out.
+*
+!config/keycloak.conf
+!image/entrypoint.sh
+!plugins/otp-authenticator/pom.xml
+!plugins/otp-authenticator/src/**

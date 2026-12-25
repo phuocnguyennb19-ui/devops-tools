@@ -1,0 +1,13 @@
+# Baked into the image; image/bin/dashboards-entrypoint.sh copies it to a tmpfs and appends the password, the cookie
+# key and DASHBOARDS_COOKIE_SECURE.
+server.name: opensearch-dashboards
+server.host: "0.0.0.0"
+server.port: 5601
+opensearch.hosts: ["https://opensearch:9200"]
+opensearch.ssl.verificationMode: full
+opensearch.ssl.certificateAuthorities: ["/run/secrets/os_ca_crt"]
+opensearch.username: "kibanaserver"
+opensearch.requestHeadersAllowlist: ["authorization", "securitytenant"]
+opensearch_security.multitenancy.enabled: false
+opensearch_security.session.ttl: 3600000
+opensearch_security.session.keepalive: true

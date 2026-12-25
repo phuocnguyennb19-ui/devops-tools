@@ -1,0 +1,3 @@
+- targets: ["keycloak-db-exporter:9187"]
+  labels:
+    instance: keycloak-db

@@ -1,0 +1,24 @@
+---
+deploy_env: dev
+
+# Same stacks as dev. On a laptop, start a few of them with -e only=postgres,valkey
+stack_enabled:
+  - postgres
+  - postgres-app
+  - valkey
+  - kafka
+  - document-db
+  - clickhouse
+  - keycloak
+  - kong
+  - metabase
+  - peerdb
+  - swagger
+  - openresty
+
+stack_size: min
+stack_env: {}
+app_list: []
+
+# Swap belongs to the kernel, which this container shares with Docker Desktop.
+docker_host_swap_mb: 0

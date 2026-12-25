@@ -1,0 +1,82 @@
+# Declarative Kong config, applied with decK (make diff / make sync).
+# decK manages only entities tagged "kong-compose": anything created through the Admin API
+# without that tag is left alone, and anything with it that is missing here is deleted on sync.
+_format_version: "3.0"
+_info:
+  select_tags:
+    - kong-compose
+
+# ---------- Global plugins: apply to every route ----------
+plugins:
+  # Propagate/generate X-Request-ID so logs from OpenResty, Kong and the backend correlate.
+  - name: correlation-id
+    config:
+      header_name: X-Request-ID
+      generator: uuid
+      echo_downstream: true
+
+  # Reject large bodies before they reach a backend (OpenResty also caps the body size).
+  - name: request-size-limiting
+    config:
+      allowed_payload_size: 10
+      size_unit: megabytes
+      require_content_length: false
+
+  # Per client IP (real IP from X-Forwarded-For, see KONG_TRUSTED_IPS). "local" counts per
+  # Kong node: with more than one node, switch to policy "redis".
+  - name: rate-limiting
+    config:
+      second: 50
+      minute: 1200
+      limit_by: ip
+      policy: local
+      fault_tolerant: true
+      hide_client_headers: false
+
+  # No global bot-detection: it matches on User-Agent and would block server-to-server callers
+  # (payment webhooks/callbacks that OpenResty lets through). Cloudflare filters bots in front.
+  # Enable it per route for browser-only APIs if needed.
+
+  # Strip upstream fingerprinting headers; add baseline security headers.
+  - name: response-transformer
+    config:
+      remove:
+        headers:
+          - Server
+          - X-Powered-By
+          - X-AspNet-Version
+          - X-AspNetMvc-Version
+      add:
+        headers:
+          - "X-Content-Type-Options:nosniff"
+          - "X-Frame-Options:DENY"
+          - "Referrer-Policy:strict-origin-when-cross-origin"
+
+  # Metrics served on the status listener (:8100/metrics), not on the proxy port.
+  - name: prometheus
+    config:
+      per_consumer: false
+      status_code_metrics: true
+      latency_metrics: true
+      bandwidth_metrics: true
+      upstream_health_metrics: true
+
+  # Block path traversal, raw and URL-decoded (plugins/path-traversal-guard).
+  - name: path-traversal-guard
+
+# ---------- Services ----------
+# Example: replace it with your own. More blocks to copy: example/kong.yaml.
+services:
+  - name: example-api
+    url: http://example-api:8080
+    connect_timeout: 5000
+    read_timeout: 60000
+    write_timeout: 60000
+    retries: 2
+    routes:
+      - name: example-api
+        paths:
+          - /example
+        strip_path: true
+        protocols:
+          - http

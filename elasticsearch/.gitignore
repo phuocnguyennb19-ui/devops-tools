@@ -1,0 +1,8 @@
+# Env files and secrets: only the examples are committed.
+.env
+.env.*
+!.env.example
+secrets/*
+!secrets/.gitkeep
+backups/
+.DS_Store

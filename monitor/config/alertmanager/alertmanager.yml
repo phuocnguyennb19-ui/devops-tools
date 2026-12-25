@@ -1,0 +1,38 @@
+# Secrets are read from files mounted by compose (bot_token_file), never written here.
+# __TELEGRAM_CHAT_ID__ is replaced at start with TELEGRAM_CHAT_ID from .env (image/alertmanager-entrypoint.sh).
+
+route:
+  receiver: telegram
+  group_by: [alertname, job, instance]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    # Point this at an external dead man's switch (healthchecks.io, Cronitor, ...) to be told
+    # when the whole monitoring stack goes silent. Dropped until one is configured.
+    - matchers: [alertname = "Watchdog"]
+      receiver: blackhole
+      repeat_interval: 5m
+    - matchers: [severity = "critical"]
+      receiver: telegram
+      repeat_interval: 1h
+
+inhibit_rules:
+  # A critical alert silences the warning tier of the same alert on the same object
+  # (host, mountpoint, interface or container). Labels absent on both sides compare equal.
+  - source_matchers: [severity = "critical"]
+    target_matchers: [severity = "warning"]
+    equal: [alertname, instance, mountpoint, device, name]
+  # When a target is down, drop the alerts that only say its metrics are missing or zero.
+  - source_matchers: [alertname = "TargetDown"]
+    target_matchers: [alertname =~ "NginxDown|PostgresDown|KafkaNoBrokers"]
+    equal: [job]
+
+receivers:
+  - name: blackhole
+  - name: telegram
+    telegram_configs:
+      - bot_token_file: /run/secrets/alertmanager_telegram_token
+        chat_id: __TELEGRAM_CHAT_ID__
+        parse_mode: HTML
+        send_resolved: true

@@ -1,0 +1,3 @@
+# Only the image script enters the build context: .env and secrets/ stay out.
+*
+!image/kafka-entrypoint.sh

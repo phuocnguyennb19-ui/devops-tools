@@ -1,0 +1,83 @@
+# Keycloak (identity provider) behind OpenResty, with the custom OTP authenticator (plugins/otp-authenticator).
+# Production mode
+# (`start --optimized`), the shared PostgreSQL, passwords in secret files.
+# OpenResty (../openresty, conf.d/keycloak.conf) proxies id.example.com to keycloak:8080 on devops-net.
+# Database: the shared PostgreSQL of ../postgres (postgres:5432 on devops-net), role and database "keycloak"
+# created by ../postgres/scripts/provision.sh. Start that stack and run `provision.sh apply` first.
+# The image is built from image/keycloak.dockerfile and tagged ${IMAGE_REGISTRY}/keycloak:${KEYCLOAK_VERSION}.
+name: keycloak
+
+# .env reaches the containers as is (env_file), so a missing key would go unnoticed: stop here instead.
+x-required-env: ${KC_DB_URL_HOST:?missing in .env, run scripts/init.sh}
+
+services:
+  keycloak:
+    build:
+      context: .
+      dockerfile: image/keycloak.dockerfile
+      args:
+        KEYCLOAK_VERSION: ${KEYCLOAK_VERSION:?set KEYCLOAK_VERSION in .env}
+    image: ${IMAGE_REGISTRY:-registry.example.com/devops}/keycloak:${KEYCLOAK_VERSION:?}
+    container_name: keycloak
+    hostname: keycloak
+    restart: unless-stopped
+    stop_grace_period: 30s
+    command: ["start", "--optimized"]
+    # Settings (KC_*) come from .env; passwords from the secret files (image/entrypoint.sh), never from .env.
+    env_file: .env
+    secrets:
+      - keycloak_db_password
+      - keycloak_admin_password
+    ports:
+      # Loopback by default: public traffic goes through OpenResty on devops-net.
+      - "${KEYCLOAK_BIND_IP:-127.0.0.1}:${KEYCLOAK_PORT:?set KEYCLOAK_PORT in .env}:8080"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=128m,uid=1000,gid=0,mode=1770
+      - /opt/keycloak/data:rw,nosuid,nodev,size=64m,uid=1000,gid=0,mode=0770
+    networks:
+      - devops-net
+    mem_limit: ${KEYCLOAK_MEMORY:-2g}
+    memswap_limit: ${KEYCLOAK_MEMORY:-2g}
+    mem_reservation: ${KEYCLOAK_MEMORY_RESERVATION:-1g}
+    cpus: ${KEYCLOAK_CPUS:-1.0}
+    pids_limit: ${KEYCLOAK_PIDS:-512}
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Management port 9000 (health, metrics). The image has no curl: bash /dev/tcp only.
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+          read -r status <&3 && [[ $$status == *" 200"* ]]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+    logging:
+      driver: json-file
+      options:
+        max-size: ${LOG_MAX_SIZE:-20m}
+        max-file: ${LOG_MAX_FILE:-5}
+        tag: "{{.Name}}"
+
+secrets:
+  # Same file the shared PostgreSQL uses to set the role's password: one source for both sides.
+  keycloak_db_password:
+    file: ../postgres/secrets/keycloak_db_password
+  keycloak_admin_password:
+    file: ./secrets/keycloak_admin_password
+
+networks:
+  devops-net:
+    external: true

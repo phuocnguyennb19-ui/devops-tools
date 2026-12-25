@@ -1,0 +1,7 @@
+.env
+secrets/
+backups/
+# Container settings compose.yml needs. No secrets: the database password is a file (KONG_PG_PASSWORD_FILE).
+!env/kong.env
+!env/kong-migrations.env
+!env/deck.env

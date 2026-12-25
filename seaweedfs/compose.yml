@@ -1,0 +1,129 @@
+# Single-node SeaweedFS (S3-compatible object storage) on the external network devops-net.
+# One process runs master, volume server, filer and S3 gateway. Only the S3 API leaves the container: the other
+# services have no login, so they listen on the container's loopback (image/bin/seaweedfs-entrypoint.sh).
+# seaweedfs-admin (web UI, with login) shares that loopback through network_mode.
+# The S3 keys are files in secrets/ (scripts/init.sh), never in .env.
+name: seaweedfs
+
+# .env reaches the container as is (env_file), so a missing key would go unnoticed: stop here instead.
+x-required-env: ${GOMEMLIMIT:?missing in .env, run scripts/init.sh} ${SEAWEEDFS_VOLUME_SIZE_LIMIT_MB:?missing in .env, run scripts/init.sh} ${SEAWEEDFS_MIN_FREE_SPACE:?missing in .env, run scripts/init.sh}
+
+services:
+  seaweedfs:
+    build:
+      context: .
+      dockerfile: image/seaweedfs.dockerfile
+      args:
+        SEAWEEDFS_VERSION: ${SEAWEEDFS_VERSION:?set SEAWEEDFS_VERSION in .env}
+    image: ${IMAGE_REGISTRY:-registry.example.com/devops}/seaweedfs:${SEAWEEDFS_VERSION:?set SEAWEEDFS_VERSION in .env}
+    container_name: seaweedfs
+    hostname: seaweedfs
+    init: true
+    restart: unless-stopped
+    # Room to finish uploads and flush before SIGKILL.
+    stop_grace_period: 60s
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    env_file: .env
+    secrets:
+      - s3_admin_access_key
+      - s3_admin_secret_key
+      - filer_jwt_key
+    ports:
+      - "${SEAWEEDFS_BIND_IP:-127.0.0.1}:${SEAWEEDFS_S3_PORT:-8333}:8333"
+      # Web UI of seaweedfs-admin, published here because it uses this container's network. Always loopback.
+      - "127.0.0.1:${SEAWEEDFS_ADMIN_PORT:-12535}:12535"
+    volumes:
+      - data:/data
+      - ./config/filer.toml:/etc/seaweedfs/filer.toml:ro
+    tmpfs:
+      # Also holds the local gRPC sockets.
+      - /tmp:uid=1000,gid=1000,mode=0700,size=64m,noexec,nosuid,nodev
+    networks:
+      - devops-net
+    mem_limit: ${SEAWEEDFS_MEM_LIMIT:?set SEAWEEDFS_MEM_LIMIT in .env}
+    memswap_limit: ${SEAWEEDFS_MEM_LIMIT:?set SEAWEEDFS_MEM_LIMIT in .env}
+    cpus: ${SEAWEEDFS_CPUS:-2.0}
+    pids_limit: ${SEAWEEDFS_PIDS_LIMIT:-1024}
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    healthcheck:
+      test: ["CMD", "seaweedfs-healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: ${LOG_MAX_SIZE:-20m}
+        max-file: ${LOG_MAX_FILE:-5}
+        tag: "{{.Name}}"
+
+  seaweedfs-admin:
+    image: ${IMAGE_REGISTRY:-registry.example.com/devops}/seaweedfs:${SEAWEEDFS_VERSION:?set SEAWEEDFS_VERSION in .env}
+    pull_policy: never
+    container_name: seaweedfs-admin
+    command: ["admin"]
+    init: true
+    restart: unless-stopped
+    network_mode: service:seaweedfs
+    depends_on:
+      seaweedfs:
+        condition: service_healthy
+        restart: true
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    env_file: .env
+    secrets:
+      - s3_admin_access_key
+      - s3_admin_secret_key
+      - filer_jwt_key
+      - admin_ui_password
+    volumes:
+      # Settings made in the UI and the session key.
+      - admin:/data
+    tmpfs:
+      - /tmp:uid=1000,gid=1000,mode=0700,size=64m,noexec,nosuid,nodev
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 0.5
+    pids_limit: 256
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "2", "-O", "/dev/null", "http://127.0.0.1:12535/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: ${LOG_MAX_SIZE:-20m}
+        max-file: ${LOG_MAX_FILE:-5}
+        tag: "{{.Name}}"
+
+networks:
+  devops-net:
+    external: true
+
+volumes:
+  data:
+  admin:
+
+secrets:
+  s3_admin_access_key:
+    file: ./secrets/s3_admin_access_key
+  s3_admin_secret_key:
+    file: ./secrets/s3_admin_secret_key
+  filer_jwt_key:
+    file: ./secrets/filer_jwt_key
+  admin_ui_password:
+    file: ./secrets/admin_ui_password

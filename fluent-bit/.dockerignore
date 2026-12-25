@@ -1,0 +1,3 @@
+# Only the baked-in config enters the build context.
+*
+!config/

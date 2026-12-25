@@ -1,0 +1,55 @@
+# Jaeger v2 (trace collector + UI) on the external network devops-net. UI path: /jaeger/ui.
+# Storage stays in memory: traces are lost on restart. config/jaeger.yaml is baked into the image,
+# built from image/jaeger.dockerfile and tagged ${IMAGE_REGISTRY}/jaeger:${JAEGER_VERSION}.
+# Apps on devops-net send OTLP to jaeger:4317 (gRPC) / jaeger:4318 (HTTP), Zipkin to jaeger:9411. Nothing here
+# authenticates: keep every host port on loopback and the UI behind ../openresty.
+name: jaeger
+
+# .env reaches the containers as is (env_file), so a missing key would go unnoticed: stop here instead.
+x-required-env: ${GOMEMLIMIT:?missing in .env, run scripts/init.sh}
+
+services:
+  jaeger:
+    build:
+      context: .
+      dockerfile: image/jaeger.dockerfile
+      args:
+        JAEGER_VERSION: ${JAEGER_VERSION:?set JAEGER_VERSION in .env}
+    image: ${IMAGE_REGISTRY:-registry.example.com/devops}/jaeger:${JAEGER_VERSION:?}
+    container_name: jaeger
+    hostname: jaeger
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "${JAEGER_BIND_IP:-127.0.0.1}:${JAEGER_UI_PORT:-16686}:16686"
+      - "${JAEGER_BIND_IP:-127.0.0.1}:${JAEGER_OTLP_GRPC_PORT:-4320}:4317"
+      - "${JAEGER_BIND_IP:-127.0.0.1}:${JAEGER_OTLP_HTTP_PORT:-4321}:4318"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700
+    networks:
+      - devops-net
+    mem_limit: ${JAEGER_MEMORY:-1g}
+    memswap_limit: ${JAEGER_MEMORY:-1g}
+    cpus: ${JAEGER_CPUS:-1.0}
+    pids_limit: ${JAEGER_PIDS:-256}
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:13133/status"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: ${LOG_MAX_SIZE:-20m}
+        max-file: ${LOG_MAX_FILE:-5}
+        tag: "{{.Name}}"
+
+networks:
+  devops-net:
+    external: true

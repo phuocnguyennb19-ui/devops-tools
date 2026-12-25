@@ -1,0 +1,6 @@
+# Build context holds only what the Dockerfiles COPY: never .env, secrets/ or backups/.
+*
+!image/docker-entrypoint.sh
+!plugins/
+plugins/*
+!plugins/*.jar

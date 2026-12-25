@@ -1,0 +1,62 @@
+# Inputs and filters shared by opensearch.yaml and elasticsearch.yaml.
+service:
+  flush: 5
+  grace: 5
+  log_level: info
+  http_server: on
+  http_listen: 0.0.0.0
+  http_port: 2020
+  health_check: on
+  # Records wait on disk while the output is down (cap: storage.total_limit_size of the output).
+  storage.path: /state/buffer
+  storage.sync: normal
+  storage.backlog.mem_limit: 32M
+
+pipeline:
+  inputs:
+    # stdout/stderr of every container that uses the json-file log driver.
+    - name: tail
+      tag: logs.docker
+      path: /var/lib/docker/containers/*/*-json.log
+      path_key: log_path
+      multiline.parser: docker
+      db: /state/tail.db
+      db.locking: true
+      refresh_interval: 10
+      rotate_wait: 30
+      # Files without a saved position are read from the start. With false, a container created while Fluent Bit is
+      # down (or just before a restart) would lose its first lines.
+      read_from_head: true
+      skip_long_lines: on
+      mem_buf_limit: 32M
+      storage.type: filesystem
+
+    # Host CPU and memory (/proc shows the host's values inside a container).
+    - name: cpu
+      tag: metrics.cpu
+      interval_sec: ${METRICS_INTERVAL}
+      storage.type: filesystem
+    - name: mem
+      tag: metrics.memory
+      interval_sec: ${METRICS_INTERVAL}
+      storage.type: filesystem
+    # CPU and memory per container. cgroup v2 needs Docker's systemd cgroup driver (the default on Linux servers);
+    # with cgroupfs (Docker Desktop) this input finds nothing.
+    - name: docker
+      tag: metrics.container
+      path.sysfs: /host/cgroup
+      interval_sec: ${METRICS_INTERVAL}
+      storage.type: filesystem
+
+  filters:
+    - name: lua
+      match: logs.docker
+      script: /fluent-bit/etc/enrich.lua
+      call: enrich_log
+    - name: lua
+      match: metrics.*
+      script: /fluent-bit/etc/enrich.lua
+      call: enrich_metric
+    - name: modify
+      match: '*'
+      set: host ${LOG_HOST}

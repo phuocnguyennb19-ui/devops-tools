@@ -1,0 +1,3 @@
+- targets: ["metabase-db-exporter:9187"]
+  labels:
+    instance: metabase-db

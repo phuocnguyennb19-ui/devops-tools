@@ -1,0 +1,142 @@
+# Single-node OpenSearch 3 + optional OpenSearch Dashboards (profile "dashboards"). Receives the container logs and
+# host/container metrics shipped by ../fluent-bit.
+# The security plugin is on: HTTPS + login on 9200. Passwords, keys and certificates are files in secrets/
+# (scripts/init.sh), never in .env.
+name: opensearch
+
+# .env reaches the containers as is (env_file), so a missing key would go unnoticed: stop here instead.
+x-required-env: ${OPENSEARCH_HEAP_SIZE:?missing in .env, run scripts/init.sh}
+
+x-base: &base
+  restart: unless-stopped
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  logging:
+    driver: json-file
+    options:
+      max-size: ${LOG_MAX_SIZE:-20m}
+      max-file: ${LOG_MAX_FILE:-5}
+      tag: "{{.Name}}"
+
+services:
+  opensearch:
+    <<: *base
+    build:
+      context: .
+      dockerfile: image/opensearch.dockerfile
+      args:
+        OPENSEARCH_VERSION: ${OPENSEARCH_VERSION:?set OPENSEARCH_VERSION in .env}
+    image: ${IMAGE_REGISTRY:-registry.example.com/devops}/opensearch:${OPENSEARCH_VERSION:?set OPENSEARCH_VERSION in .env}
+    container_name: opensearch
+    hostname: opensearch
+    init: true
+    stop_grace_period: ${OPENSEARCH_STOP_GRACE_PERIOD:-120s}
+    env_file: .env
+    secrets:
+      - os_admin_password
+      - os_dashboards_password
+      - os_fluentbit_password
+      - os_ca_crt
+      - os_node_crt
+      - os_node_key
+    ports:
+      # Loopback by default; 9201 because ../elasticsearch takes 9200. Stacks on devops-net use https://opensearch:9200.
+      - "${OPENSEARCH_BIND_IP:-127.0.0.1}:${OPENSEARCH_PORT:-9201}:9200"
+    volumes:
+      - opensearch-data:/usr/share/opensearch/data
+    tmpfs:
+      # Runtime config: copied from the image + certificates and bcrypt hashes.
+      - /run/opensearch:uid=1000,gid=1000,mode=0700,size=16m,noexec,nosuid,nodev
+      # Not noexec: native libraries (JNA, zstd) are unpacked here and loaded.
+      - /tmp:uid=1000,gid=1000,mode=0700,size=256m,nosuid,nodev
+      - /usr/share/opensearch/logs:uid=1000,gid=1000,mode=0700,size=64m,noexec,nosuid,nodev
+    networks:
+      - opensearch-net
+      - devops-net
+    mem_limit: ${OPENSEARCH_MEM_LIMIT:?set OPENSEARCH_MEM_LIMIT in .env}
+    cpus: ${OPENSEARCH_CPUS:-2.0}
+    pids_limit: ${OPENSEARCH_PIDS_LIMIT:-1024}
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+      # bootstrap.memory_lock: true
+      memlock:
+        soft: -1
+        hard: -1
+    healthcheck:
+      test: ["CMD", "opensearch-healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 180s
+
+  dashboards:
+    <<: *base
+    profiles: ["dashboards"]
+    build:
+      context: .
+      dockerfile: image/dashboards.dockerfile
+      args:
+        DASHBOARDS_VERSION: ${DASHBOARDS_VERSION:?set DASHBOARDS_VERSION in .env}
+    image: ${IMAGE_REGISTRY:-registry.example.com/devops}/opensearch-dashboards:${DASHBOARDS_VERSION:?set DASHBOARDS_VERSION in .env}
+    container_name: opensearch-dashboards
+    hostname: opensearch-dashboards
+    init: true
+    env_file: .env
+    secrets:
+      - os_dashboards_password
+      - os_dashboards_cookie_key
+      - os_ca_crt
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    ports:
+      # Plain HTTP: publish it only through a TLS reverse proxy. 5602 because Kibana takes 5601.
+      - "${DASHBOARDS_BIND_IP:-127.0.0.1}:${DASHBOARDS_PORT:-5602}:5601"
+    volumes:
+      - dashboards-data:/usr/share/opensearch-dashboards/data
+    tmpfs:
+      - /run/dashboards:uid=1000,gid=1000,mode=0700,size=1m,noexec,nosuid,nodev
+      - /tmp:uid=1000,gid=1000,mode=0700,size=256m,noexec,nosuid,nodev
+    networks:
+      - opensearch-net
+      - devops-net
+    mem_limit: ${DASHBOARDS_MEM_LIMIT:-1g}
+    cpus: ${DASHBOARDS_CPUS:-1.0}
+    pids_limit: 512
+    healthcheck:
+      test: ["CMD", "dashboards-healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 180s
+
+networks:
+  opensearch-net:
+    driver: bridge
+  devops-net:
+    external: true
+
+volumes:
+  opensearch-data:
+  dashboards-data:
+
+secrets:
+  os_admin_password:
+    file: ./secrets/os_admin_password
+  os_dashboards_password:
+    file: ./secrets/os_dashboards_password
+  os_fluentbit_password:
+    file: ./secrets/os_fluentbit_password
+  os_dashboards_cookie_key:
+    file: ./secrets/os_dashboards_cookie_key
+  os_ca_crt:
+    file: ./secrets/ca.crt
+  os_node_crt:
+    file: ./secrets/node.crt
+  os_node_key:
+    file: ./secrets/node.key

@@ -1,0 +1,102 @@
+# Single-node Kafka (KRaft, combined broker+controller) + Kafka UI.
+# Images are built from image/*.dockerfile (upstream pinned by version + CVE fixes, README "Images and CVEs")
+# and tagged ${IMAGE_REGISTRY}/<svc>:${KAFKA_STACK_TAG}: build a new tag for every change, roll back by
+# setting the previous tag. Both services read this folder's .env (env_file). cp-kafka turns every KAFKA_*
+# variable into a broker property, so image/kafka-entrypoint.sh drops the helper ones (ports, limits, UI) first.
+name: kafka-stack
+
+# .env reaches the containers as is (env_file), so a missing key would go unnoticed: stop here instead.
+x-required-env: ${SPRING_CONFIG_ADDITIONAL_LOCATION:?missing in .env, run scripts/init.sh}
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: ${LOG_MAX_SIZE:-20m}
+    max-file: ${LOG_MAX_FILE:-5}
+    tag: "{{.Name}}"
+
+services:
+  kafka-1:
+    build:
+      context: .
+      dockerfile: image/kafka.dockerfile
+    image: ${IMAGE_REGISTRY:-registry.example.com/devops}/kafka:${KAFKA_STACK_TAG:?set KAFKA_STACK_TAG in .env}
+    container_name: kafka-1
+    hostname: kafka-1
+    restart: unless-stopped
+    stop_grace_period: ${KAFKA_STOP_GRACE_PERIOD:-120s}
+    env_file: .env
+    ports:
+      # Container port 9092 = the EXTERNAL listener in KAFKA_LISTENERS. PLAINTEXT without auth,
+      # so loopback by default: widen KAFKA_BIND_IP only together with a firewall rule.
+      - "${KAFKA_BIND_IP:-127.0.0.1}:${KAFKA_1_PORT:?}:9092"
+    volumes:
+      - kafka-1-data:${KAFKA_LOG_DIRS:?}
+      - ./config/server.properties:/etc/kafka-stack/server.properties:ro
+    networks:
+      - devops-net
+    mem_limit: ${KAFKA_MEM_LIMIT:?}
+    cpus: ${KAFKA_CPUS:?}
+    pids_limit: ${KAFKA_PIDS_LIMIT:-1024}
+    ulimits:
+      nofile:
+        soft: 100000
+        hard: 100000
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "kafka-broker-api-versions --bootstrap-server localhost:${KAFKA_INTERNAL_PORT:?} >/dev/null 2>&1"
+      interval: ${KAFKA_HEALTH_INTERVAL:-15s}
+      timeout: ${KAFKA_HEALTH_TIMEOUT:-10s}
+      retries: ${KAFKA_HEALTH_RETRIES:-10}
+      start_period: ${KAFKA_HEALTH_START_PERIOD:-120s}
+    logging: *default-logging
+
+  kafka-ui:
+    build:
+      context: .
+      dockerfile: image/kafka-ui.dockerfile
+    image: ${IMAGE_REGISTRY:-registry.example.com/devops}/kafka-ui:${KAFKA_STACK_TAG:?set KAFKA_STACK_TAG in .env}
+    container_name: kafka-ui
+    restart: unless-stopped
+    env_file: .env
+    secrets:
+      - source: kafka_ui_admin_password
+        target: /run/secrets/kafka-ui/spring.security.user.password
+    depends_on:
+      kafka-1:
+        condition: service_healthy
+    ports:
+      # Loopback by default: publish through the reverse proxy, not directly.
+      - "${KAFKA_UI_BIND_IP:-127.0.0.1}:${KAFKA_UI_PORT:?}:${KAFKA_UI_CONTAINER_PORT:-8080}"
+    volumes:
+      - ./config/kafka-ui.yml:/etc/kafka-ui/config.yml:ro
+    networks:
+      - devops-net
+    mem_limit: ${KAFKA_UI_MEM_LIMIT:?}
+    cpus: ${KAFKA_UI_CPUS:?}
+    pids_limit: ${KAFKA_UI_PIDS_LIMIT:-512}
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging: *default-logging
+
+networks:
+  devops-net:
+    external: true
+
+volumes:
+  kafka-1-data:
+    driver: local
+
+secrets:
+  kafka_ui_admin_password:
+    file: ./secrets/kafka_ui_admin_password

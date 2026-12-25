@@ -1,0 +1,50 @@
+# Exporter of kong-db, the own PostgreSQL of ../kong (compose.db.yml there). Turn it on with:
+#   scripts/init.sh --own-db kong
+# which adds this file to COMPOSE_FILE in .env. Paths are relative to monitor/, like in compose.yml.
+services:
+  kong-db-exporter:
+    container_name: kong-db-exporter
+    # Same image as postgres-exporter.
+    build:
+      context: exporters
+      dockerfile: image/postgres-exporter.dockerfile
+    image: monitor-lite/postgres-exporter:${MONITOR_TAG:?set MONITOR_TAG in .env}
+    environment:
+      # No TLS: traffic stays on the internal network of kong-db.
+      DATA_SOURCE_URI: kong-db:5432/postgres?sslmode=disable
+      DATA_SOURCE_USER: postgres_exporter
+      DATA_SOURCE_PASS_FILE: /run/secrets/kong_db_exporter_password
+    command:
+      - --log.format=json
+    secrets:
+      - kong_db_exporter_password
+    restart: unless-stopped
+    read_only: true
+    pids_limit: 256
+    mem_limit: 128m
+    cpus: 0.25
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+    networks: [monitoring, kong-db]
+
+  # The scrape target exists only while this file is in use, so nothing shows as down for a tool on ../postgres.
+  prometheus:
+    volumes:
+      - ./exporters/db/targets/kong-db.yml:/etc/prometheus/targets/kong-db.yml:ro
+
+networks:
+  # Created by ../kong: that stack must be up first.
+  kong-db:
+    name: kong_db
+    external: true
+
+secrets:
+  kong_db_exporter_password:
+    file: ../kong/secrets/postgres_exporter_password

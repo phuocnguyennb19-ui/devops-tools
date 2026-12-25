@@ -1,0 +1,5 @@
+# Build context of the root Dockerfile: only plugins/ (custom Lua plugins). Everything else, including
+# .env and secrets/, stays out of the image.
+*
+!plugins/**
+plugins/**/*.md

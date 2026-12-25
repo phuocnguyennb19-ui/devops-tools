@@ -1,0 +1,26 @@
+name: melaio
+
+services:
+  melaio-web-db:
+    image: ghcr.io/melaio/melaio-web-db:latest
+    container_name: melaio-web-db
+    restart: unless-stopped
+    environment:
+      MASTER_KEY: "${MELAIO_MASTER_KEY:?set it in .env}"
+      PUBLIC_URL: "${PUBLIC_URL:-http://localhost:8083}"
+      # First admin, created only while the server has no user. The password
+      # comes from a file readable by uid 65532 (chmod 0444).
+      ADMIN_EMAIL: "${MELAIO_ADMIN_EMAIL:-admin@example.com}"
+      ADMIN_PASSWORD_FILE: /run/secrets/admin_password
+    volumes:
+      - melaio-data:/data
+      - ./secrets/admin_password:/run/secrets/admin_password:ro
+    networks:
+      - devops-net
+
+volumes:
+  melaio-data:
+
+networks:
+  devops-net:
+    external: true

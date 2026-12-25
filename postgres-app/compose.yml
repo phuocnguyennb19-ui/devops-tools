@@ -1,0 +1,110 @@
+# Single-node PostgreSQL for the backend services, on the external network devops-net. Separate from
+# ../postgres (kong, peerdb + Temporal, keycloak, metabase) so that tooling load, connections and CDC slots cannot
+# take the services down, and the other way round. wal_level=logical: ../peerdb can replicate from here.
+# Each service gets its own role and database from scripts/provision.sh.
+# The image is built from image/postgres.dockerfile and tagged ${IMAGE_REGISTRY}/postgres-app:${POSTGRES_STACK_TAG}:
+# build a new tag for every change, roll back by setting the previous tag. .env serves both compose interpolation
+# and the container's env_file; the postgres entrypoint ignores the helper variables (ports, limits, tags).
+name: postgres-app
+
+# .env reaches the containers as is (env_file), so a missing key would go unnoticed: stop here instead.
+x-required-env: ${POSTGRES_PASSWORD_FILE:?missing in .env, run scripts/init.sh}
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: ${LOG_MAX_SIZE:-20m}
+    max-file: ${LOG_MAX_FILE:-5}
+    tag: "{{.Name}}"
+
+services:
+  postgres-app:
+    build:
+      context: .
+      dockerfile: image/postgres.dockerfile
+    image: ${IMAGE_REGISTRY:-registry.example.com/devops}/postgres-app:${POSTGRES_STACK_TAG:?set POSTGRES_STACK_TAG in .env}
+    container_name: postgres-app
+    hostname: postgres-app
+    # uid 70 = postgres in the Alpine image. Running as it from the start means the entrypoint needs no
+    # chown/setuid, so every capability can be dropped.
+    user: "70:70"
+    restart: unless-stopped
+    # Room for a clean shutdown (checkpoint) before SIGKILL.
+    stop_grace_period: ${POSTGRES_STOP_GRACE_PERIOD:-60s}
+    # Static settings: config/postgresql.conf. The flags below come from .env and win over it.
+    command:
+      - postgres
+      - -c
+      - config_file=/etc/postgresql/postgresql.conf
+      - -c
+      - max_connections=${POSTGRES_MAX_CONNECTIONS:-400}
+      - -c
+      - shared_buffers=${POSTGRES_SHARED_BUFFERS:-512MB}
+      - -c
+      - effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-1536MB}
+      - -c
+      - max_replication_slots=${POSTGRES_MAX_REPLICATION_SLOTS:-10}
+      - -c
+      - max_wal_senders=${POSTGRES_MAX_WAL_SENDERS:-10}
+      # Caps the WAL a stopped mirror can hold back: its slot is lost, not the disk.
+      - -c
+      - max_slot_wal_keep_size=${POSTGRES_MAX_SLOT_WAL_KEEP_SIZE:-10GB}
+      - -c
+      - log_min_duration_statement=${POSTGRES_LOG_MIN_DURATION_MS:-1000}
+    # .env is passed to the container at runtime (never copied into the image: .dockerignore excludes
+    # everything). It must hold no secret: env_file values show up in `docker inspect`.
+    env_file: .env
+    secrets:
+      - postgres_superuser_password
+      # Read only by scripts/provision.sh (psql \set) to set each service role's password.
+      - orders_db_password
+      - users_db_password
+    ports:
+      # Loopback by default: clients on devops-net use postgres-app:5432. Widen the bind address only
+      # together with a firewall rule for the client networks.
+      - "${POSTGRES_BIND_IP:-127.0.0.1}:${POSTGRES_PORT:?}:5432"
+    volumes:
+      # postgres 18+ keeps PGDATA in /var/lib/postgresql/<major>/docker: mount the parent directory.
+      - postgres-app-data:/var/lib/postgresql
+      - ./config/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+    tmpfs:
+      - /var/run/postgresql:rw,noexec,nosuid,size=8m,uid=70,gid=70,mode=0775
+      - /tmp:rw,noexec,nosuid,size=64m,uid=70,gid=70,mode=1770
+    shm_size: ${POSTGRES_SHM_SIZE:-256m}
+    networks:
+      - devops-net
+    mem_limit: ${POSTGRES_MEM_LIMIT:?}
+    memswap_limit: ${POSTGRES_MEM_LIMIT:?}
+    cpus: ${POSTGRES_CPUS:?}
+    pids_limit: ${POSTGRES_PIDS_LIMIT:-600}
+    ulimits:
+      nofile:
+        soft: 8192
+        hard: 8192
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: ${POSTGRES_HEALTH_INTERVAL:-10s}
+      timeout: ${POSTGRES_HEALTH_TIMEOUT:-5s}
+      retries: ${POSTGRES_HEALTH_RETRIES:-10}
+      start_period: ${POSTGRES_HEALTH_START_PERIOD:-30s}
+    logging: *default-logging
+
+networks:
+  devops-net:
+    external: true
+
+volumes:
+  postgres-app-data:
+    driver: local
+
+secrets:
+  postgres_superuser_password:
+    file: ./secrets/postgres_superuser_password
+  orders_db_password:
+    file: ./secrets/orders_db_password
+  users_db_password:
+    file: ./secrets/users_db_password

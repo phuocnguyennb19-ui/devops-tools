@@ -1,0 +1,74 @@
+# Metabase OSS (BI) behind OpenResty: no own PostgreSQL, passwords and keys in secret files.
+# Database: the shared PostgreSQL of ../postgres (postgres:5432 on devops-net), role and database "metabase"
+# created by ../postgres/scripts/provision.sh. Start that stack and run `provision.sh apply` first
+# (scripts/check-postgres.sh checks it).
+# The image is built from image/metabase.dockerfile and tagged ${IMAGE_REGISTRY}/metabase:${METABASE_VERSION}, the
+# upstream version. Upgrading METABASE_VERSION migrates the database one way: `scripts/deploy.sh backup` first.
+name: metabase
+
+# .env reaches the containers as is (env_file), so a missing key would go unnoticed: stop here instead.
+x-required-env: ${MB_DB_HOST:?missing in .env, run scripts/init.sh}
+
+services:
+  metabase:
+    build:
+      context: .
+      dockerfile: image/metabase.dockerfile
+      args:
+        METABASE_VERSION: ${METABASE_VERSION:?set METABASE_VERSION in .env}
+    image: ${IMAGE_REGISTRY:-registry.example.com/devops}/metabase:${METABASE_VERSION:?}
+    container_name: metabase
+    hostname: metabase
+    restart: unless-stopped
+    stop_grace_period: 1m
+    # Settings (MB_*) come from .env; passwords and keys are read from the secret files by image/docker-entrypoint.sh
+    # (*_FILE), never from .env values. Settings given as env are locked in the UI.
+    env_file: .env
+    secrets:
+      - metabase_db_password
+      - metabase_encryption_secret_key
+      - metabase_session_secret_key
+    ports:
+      # Loopback by default: public traffic goes through OpenResty on devops-net.
+      - "${METABASE_BIND_IP:-127.0.0.1}:${METABASE_PORT:-3002}:3000"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=512m,uid=2000,gid=2000,mode=1770
+      # MB_PLUGINS_DIR: Metabase extracts its bundled drivers here on every start.
+      - /plugins:rw,nosuid,nodev,size=256m,uid=2000,gid=2000,mode=0750
+    networks:
+      - devops-net
+    mem_limit: ${METABASE_MEMORY:-2g}
+    memswap_limit: ${METABASE_MEMORY:-2g}
+    cpus: ${METABASE_CPUS:-2.0}
+    pids_limit: ${METABASE_PIDS:-1024}
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health | grep -q '\"status\":\"ok\"'"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      # First start and upgrades run Liquibase migrations on the application database.
+      start_period: 5m
+    logging:
+      driver: json-file
+      options:
+        max-size: ${LOG_MAX_SIZE:-20m}
+        max-file: ${LOG_MAX_FILE:-5}
+        tag: "{{.Name}}"
+
+secrets:
+  # Same file the shared PostgreSQL uses to set the role's password: one source for both sides.
+  metabase_db_password:
+    file: ../postgres/secrets/metabase_db_password
+  metabase_encryption_secret_key:
+    file: ./secrets/metabase_encryption_secret_key
+  metabase_session_secret_key:
+    file: ./secrets/metabase_session_secret_key
+
+networks:
+  devops-net:
+    external: true

@@ -1,0 +1,56 @@
+groups:
+  - name: nginx
+    rules:
+      - alert: NginxDown
+        expr: nginx_up == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: nginx-exporter cannot read stub_status from openresty-gateway.
+
+  - name: postgres
+    rules:
+      - alert: PostgresDown
+        expr: pg_up == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The exporter cannot connect to PostgreSQL {{ $labels.instance }}."
+
+      - alert: PostgresTooManyConnections
+        expr: |
+          sum by (instance) (pg_stat_activity_count)
+            / on (instance) max by (instance) (pg_settings_max_connections) > 0.80
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PostgreSQL {{ $labels.instance }} uses > 80% of max_connections."
+
+      - alert: PostgresDeadlocks
+        expr: increase(pg_stat_database_deadlocks[10m]) > 5
+        labels:
+          severity: warning
+        annotations:
+          summary: "Deadlocks in database {{ $labels.datname }} on {{ $labels.instance }}."
+
+  - name: kafka
+    rules:
+      - alert: KafkaNoBrokers
+        expr: kafka_brokers == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: kafka-exporter sees no Kafka brokers.
+
+      # Threshold is a starting point; tune per consumer group once a baseline exists.
+      - alert: KafkaConsumerLagHigh
+        expr: sum by (consumergroup, topic) (kafka_consumergroup_lag_sum) > 10000
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Consumer group {{ $labels.consumergroup }} lags {{ $value }} messages on {{ $labels.topic }}."

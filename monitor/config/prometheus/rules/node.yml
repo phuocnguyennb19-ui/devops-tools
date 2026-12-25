@@ -1,0 +1,313 @@
+# Host resources, USE method (utilisation, saturation, errors) per resource.
+#
+# Severity contract (same in every rules file):
+#   critical = act now: users are hit or will be within hours (Telegram, repeat 1h).
+#   warning  = act within working hours: a trend that becomes an incident if ignored (repeat 4h).
+# A critical alert inhibits its own warning tier (same alertname + target), see alertmanager.yml.
+# Every alert carries summary, description (with the measured value), runbook and dashboard.
+# Runbooks: docs/runbooks.md, one heading per alertname.
+# Thresholds are starting points from the node-exporter mixin; tune them on the real baseline.
+
+groups:
+  - name: node-disk
+    rules:
+      # Trend alert: fires on how fast the disk fills, not on a fixed percentage, so a big
+      # volume at 70% that is stable stays quiet while a small one filling fast does not.
+      - alert: HostDiskFillingUp
+        expr: |
+          (
+            node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs|fuse.*"}
+              / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs|fuse.*"} < 0.40
+            and predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs|fuse.*"}[6h], 24 * 3600) < 0
+            and node_filesystem_readonly == 0
+          )
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Disk {{ $labels.mountpoint }} on {{ $labels.instance }} will be full within 24h."
+          description: "{{ $value | humanizePercentage }} free and falling at the 6h trend."
+          runbook: docs/runbooks.md#hostdiskfillingup
+          dashboard: Monitor / Host
+
+      - alert: HostDiskFillingUp
+        expr: |
+          (
+            node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs|fuse.*"}
+              / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs|fuse.*"} < 0.20
+            and predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs|fuse.*"}[6h], 4 * 3600) < 0
+            and node_filesystem_readonly == 0
+          )
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Disk {{ $labels.mountpoint }} on {{ $labels.instance }} will be full within 4h."
+          description: "{{ $value | humanizePercentage }} free and falling at the 6h trend."
+          runbook: docs/runbooks.md#hostdiskfillingup
+          dashboard: Monitor / Host
+
+      # Level alert: catches a disk that is nearly full but not currently growing.
+      - alert: HostDiskAlmostFull
+        expr: |
+          (
+            node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs|fuse.*"}
+              / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs|fuse.*"} < 0.10
+            and node_filesystem_readonly == 0
+          )
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Disk {{ $labels.mountpoint }} on {{ $labels.instance }} has < 10% free."
+          description: "{{ $value | humanizePercentage }} free."
+          runbook: docs/runbooks.md#hostdiskalmostfull
+          dashboard: Monitor / Host
+
+      - alert: HostDiskAlmostFull
+        expr: |
+          (
+            node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs|fuse.*"}
+              / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs|fuse.*"} < 0.05
+            and node_filesystem_readonly == 0
+          )
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Disk {{ $labels.mountpoint }} on {{ $labels.instance }} has < 5% free."
+          description: "{{ $value | humanizePercentage }} free. Prometheus, Loki and Tempo stop writing when it reaches 0."
+          runbook: docs/runbooks.md#hostdiskalmostfull
+          dashboard: Monitor / Host
+
+      # A disk can run out of inodes with plenty of bytes left (many small files).
+      - alert: HostInodesAlmostExhausted
+        expr: |
+          (
+            node_filesystem_files_free{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs|fuse.*"}
+              / node_filesystem_files{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs|fuse.*"} < 0.10
+            and node_filesystem_readonly == 0
+          )
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Disk {{ $labels.mountpoint }} on {{ $labels.instance }} has < 10% inodes free."
+          description: "{{ $value | humanizePercentage }} inodes free."
+          runbook: docs/runbooks.md#hostinodesalmostexhausted
+          dashboard: Monitor / Host
+
+      - alert: HostInodesAlmostExhausted
+        expr: |
+          (
+            node_filesystem_files_free{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs|fuse.*"}
+              / node_filesystem_files{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs|fuse.*"} < 0.05
+            and node_filesystem_readonly == 0
+          )
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Disk {{ $labels.mountpoint }} on {{ $labels.instance }} has < 5% inodes free."
+          description: "{{ $value | humanizePercentage }} inodes free."
+          runbook: docs/runbooks.md#hostinodesalmostexhausted
+          dashboard: Monitor / Host
+
+      # The kernel remounts read-only after I/O errors: every writer on it fails.
+      - alert: HostFilesystemReadOnly
+        expr: node_filesystem_readonly{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs|fuse.*"} == 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Filesystem {{ $labels.mountpoint }} on {{ $labels.instance }} is read-only."
+          description: "Usually a remount after disk I/O errors; check dmesg."
+          runbook: docs/runbooks.md#hostfilesystemreadonly
+          dashboard: Monitor / Host
+
+      - alert: HostFilesystemDeviceError
+        expr: node_filesystem_device_error{fstype!~"tmpfs|overlay|squashfs|nsfs|ramfs|fuse.*"} == 1
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "node-exporter cannot stat {{ $labels.mountpoint }} on {{ $labels.instance }}."
+          description: "Disk alerts are blind for this mount while the error lasts."
+          runbook: docs/runbooks.md#hostfilesystemdeviceerror
+          dashboard: Monitor / Host
+
+      # Saturation: share of time every non-idle task waited on I/O (PSI "full").
+      - alert: HostIoSaturated
+        expr: rate(node_pressure_io_stalled_seconds_total[5m]) > 0.10
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} is stalled on disk I/O."
+          description: "All runnable tasks stalled on I/O {{ $value | humanizePercentage }} of the time (PSI io full)."
+          runbook: docs/runbooks.md#hostiosaturated
+          dashboard: Monitor / Host
+
+  - name: node-memory
+    rules:
+      - alert: HostMemoryLow
+        expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.10
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} has < 10% memory available."
+          description: "{{ $value | humanizePercentage }} available."
+          runbook: docs/runbooks.md#hostmemorylow
+          dashboard: Monitor / Host
+
+      - alert: HostMemoryLow
+        expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} has < 5% memory available: OOM kills are imminent."
+          description: "{{ $value | humanizePercentage }} available."
+          runbook: docs/runbooks.md#hostmemorylow
+          dashboard: Monitor / Host
+
+      # Saturation: share of time every non-idle task waited for memory (reclaim, swap-in).
+      - alert: HostMemoryPressure
+        expr: rate(node_pressure_memory_stalled_seconds_total[5m]) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} is stalled on memory reclaim."
+          description: "All runnable tasks stalled on memory {{ $value | humanizePercentage }} of the time (PSI memory full)."
+          runbook: docs/runbooks.md#hostmemorypressure
+          dashboard: Monitor / Host
+
+      # Hosts without swap have SwapTotal 0 and are excluded.
+      - alert: HostSwapAlmostFull
+        expr: |
+          1 - node_memory_SwapFree_bytes / (node_memory_SwapTotal_bytes > 0) > 0.80
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} swap is > 80% used."
+          description: "{{ $value | humanizePercentage }} of swap used."
+          runbook: docs/runbooks.md#hostmemorypressure
+          dashboard: Monitor / Host
+
+      - alert: HostOomKill
+        expr: increase(node_vmstat_oom_kill[15m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The kernel OOM-killed a process on {{ $labels.instance }}."
+          description: "{{ $value | humanize }} OOM kills in 15m. The Containers dashboard shows which container."
+          runbook: docs/runbooks.md#hostoomkill
+          dashboard: Monitor / Containers
+
+  - name: node-cpu
+    rules:
+      # High utilisation alone hurts nobody; it is a warning. Saturation below is what slows work.
+      - alert: HostCpuHighUtilisation
+        expr: 1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) > 0.90
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} CPU is > 90% busy for 30m."
+          description: "{{ $value | humanizePercentage }} busy."
+          runbook: docs/runbooks.md#hostcpuhighutilisation
+          dashboard: Monitor / Host
+
+      # Saturation: share of time at least one runnable task waited for a CPU (PSI "some").
+      - alert: HostCpuSaturated
+        expr: rate(node_pressure_cpu_waiting_seconds_total[5m]) > 0.50
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Tasks on {{ $labels.instance }} wait for CPU more than half the time."
+          description: "Runnable tasks waited for CPU {{ $value | humanizePercentage }} of the time (PSI cpu some)."
+          runbook: docs/runbooks.md#hostcpusaturated
+          dashboard: Monitor / Host
+
+      # On a VM, steal is CPU the hypervisor gave to other tenants.
+      - alert: HostCpuStealHigh
+        expr: avg by (instance) (rate(node_cpu_seconds_total{mode="steal"}[5m])) > 0.10
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} loses > 10% CPU to hypervisor steal."
+          description: "{{ $value | humanizePercentage }} steal."
+          runbook: docs/runbooks.md#hostcpustealhigh
+          dashboard: Monitor / Host
+
+  - name: node-os
+    rules:
+      - alert: HostFileDescriptorsAlmostExhausted
+        expr: node_filefd_allocated / node_filefd_maximum > 0.70
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} uses > 70% of the kernel file descriptor limit."
+          description: "{{ $value | humanizePercentage }} of fs.file-max in use."
+          runbook: docs/runbooks.md#hostfiledescriptorsalmostexhausted
+          dashboard: Monitor / Host
+
+      - alert: HostFileDescriptorsAlmostExhausted
+        expr: node_filefd_allocated / node_filefd_maximum > 0.90
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} uses > 90% of the kernel file descriptor limit."
+          description: "{{ $value | humanizePercentage }} of fs.file-max in use; new connections and files will fail."
+          runbook: docs/runbooks.md#hostfiledescriptorsalmostexhausted
+          dashboard: Monitor / Host
+
+      # A full conntrack table drops new connections silently (Docker NAT uses it).
+      - alert: HostConntrackAlmostFull
+        expr: node_nf_conntrack_entries / node_nf_conntrack_entries_limit > 0.75
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} conntrack table is > 75% full."
+          description: "{{ $value | humanizePercentage }} of nf_conntrack_max in use."
+          runbook: docs/runbooks.md#hostconntrackalmostfull
+          dashboard: Monitor / Host
+
+      - alert: HostNetworkErrors
+        expr: |
+          (
+            rate(node_network_receive_errs_total{device!~"lo|veth.*"}[5m])
+              / rate(node_network_receive_packets_total{device!~"lo|veth.*"}[5m]) > 0.01
+          )
+          or
+          (
+            rate(node_network_transmit_errs_total{device!~"lo|veth.*"}[5m])
+              / rate(node_network_transmit_packets_total{device!~"lo|veth.*"}[5m]) > 0.01
+          )
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Interface {{ $labels.device }} on {{ $labels.instance }} has > 1% packet errors."
+          description: "{{ $value | humanizePercentage }} of packets in error."
+          runbook: docs/runbooks.md#hostnetworkerrors
+          dashboard: Monitor / Host
+
+      - alert: HostClockSkew
+        expr: abs(node_timex_offset_seconds) > 0.05 or node_timex_sync_status == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Clock on {{ $labels.instance }} is not synchronised."
+          description: "TLS, Loki ingestion and alert timing all depend on the clock."
+          runbook: docs/runbooks.md#hostclockskew
+          dashboard: Monitor / Host

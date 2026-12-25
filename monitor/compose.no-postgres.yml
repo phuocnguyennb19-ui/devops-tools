@@ -1,0 +1,30 @@
+# Local test deploy without PostgreSQL. Not for production.
+#   docker compose -f compose.yml -f compose.no-postgres.yml up -d
+# - postgres-exporter only starts with `--profile postgres`. Prometheus still has the `postgres` scrape job, so that
+#   target shows as down.
+# - grafana and tempo use the upstream binaries instead of a source build (which needs a lot of disk), so they lack
+#   the CVE fixes of image/*.dockerfile. The -upstream tag keeps them apart from the real release images.
+services:
+  postgres-exporter:
+    profiles: [postgres]
+
+  grafana:
+    image: monitor-lite/grafana:${MONITOR_TAG:?set MONITOR_TAG in .env}-upstream
+    build:
+      dockerfile: !reset null
+      dockerfile_inline: |
+        FROM grafana/grafana:13.3.3
+        COPY config/grafana/provisioning/ /etc/grafana/provisioning/
+        COPY config/grafana/dashboards/ /var/lib/grafana-dashboards/
+        HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+          CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+
+  tempo:
+    image: monitor-lite/tempo:${MONITOR_TAG:?set MONITOR_TAG in .env}-upstream
+    build:
+      dockerfile: !reset null
+      dockerfile_inline: |
+        FROM grafana/tempo:3.1.2
+        COPY config/tempo/tempo.yaml /etc/tempo/tempo.yaml
+        USER 10001:10001
+        CMD ["-target=all", "-config.file=/etc/tempo/tempo.yaml"]

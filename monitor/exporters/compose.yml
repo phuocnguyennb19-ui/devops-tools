@@ -1,0 +1,173 @@
+# Exporters: what exposes metrics about the host, its containers and the monitored targets
+# (OpenResty, PostgreSQL, Kafka), plus the read-only Docker API proxy cAdvisor and Alloy use.
+#
+# Normally pulled into the root compose.yml with `include:` (one project "monitor", one .env, one
+# `up -d`). Variables come from the root .env; this folder has no .env of its own. Images, secrets
+# and build contexts are relative to this folder, so it can also be run on its own for a check:
+#   docker compose -p monitor-lite-exporters --env-file ../.env -f exporters/compose.yml config
+# Prometheus scrapes these by service name on the `monitoring` network (config/prometheus/prometheus.yml).
+
+# Same hardening as the core stack (YAML anchors do not cross files).
+x-base: &base
+  restart: unless-stopped
+  pids_limit: 256
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "5"
+
+services:
+  # Only path to the Docker API on this host: cAdvisor here, Alloy (log discovery) in the core stack.
+  # GET on /containers, /events, /info, /networks, /version, /_ping. No POST, no exec, no images.
+  # Alloy's discovery.docker needs /networks; without it no log is shipped.
+  docker-socket-proxy:
+    <<: *base
+    container_name: docker-socket-proxy
+    build:
+      context: .
+      dockerfile: image/docker-socket-proxy.dockerfile
+    image: monitor-lite/docker-socket-proxy:${MONITOR_TAG:?set MONITOR_TAG in .env}
+    env_file: ../.env
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=8m
+      - /run:rw,noexec,nosuid,size=8m
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    mem_limit: 64m
+    cpus: 0.25
+    networks: [docker-api]
+
+  # Per-container CPU, memory, network, disk I/O and OOM events. Docker API calls go through
+  # docker-socket-proxy, but cAdvisor's docker factory also needs containerd's socket: without it
+  # every series lacks the container name. That socket is root-equivalent on the host (`:ro` does
+  # not limit the API), the same trust upstream's `/var/run:/var/run:ro` deployment gives cAdvisor.
+  cadvisor:
+    <<: *base
+    container_name: cadvisor
+    build:
+      context: .
+      dockerfile: image/cadvisor.dockerfile
+    image: monitor-lite/cadvisor:${MONITOR_TAG:?set MONITOR_TAG in .env}
+    command:
+      - --docker=tcp://docker-socket-proxy:2375
+      - --docker_only=true
+      - --housekeeping_interval=15s
+      - --enable_metrics=cpu,memory,network,diskIO,oom_event,pressure
+      # Keep series cardinality bounded: only compose labels, not every label and env var.
+      - --store_container_labels=false
+      - --whitelisted_container_labels=com.docker.compose.project,com.docker.compose.service
+      - --port=8080
+    # SYSLOG: read /dev/kmsg for OOM events when kernel.dmesg_restrict=1.
+    cap_add:
+      - SYSLOG
+    devices:
+      - /dev/kmsg:/dev/kmsg:r
+    read_only: true
+    volumes:
+      - /:/rootfs:ro
+      - /sys:/sys:ro
+      - /var/lib/docker:/var/lib/docker:ro
+      - /dev/disk:/dev/disk:ro
+      - /run/containerd/containerd.sock:/run/containerd/containerd.sock:ro
+    depends_on:
+      - docker-socket-proxy
+    mem_limit: ${CADVISOR_MEMORY:-256m}
+    cpus: ${CADVISOR_CPUS:-0.5}
+    networks: [monitoring, docker-api]
+
+  # Host metrics: host PID namespace and root filesystem (read-only, no rslave so it also runs on
+  # Docker Desktop). Network stays on the stack network, so NIC metrics are the container's, not the
+  # host's. No published port: Prometheus scrapes node-exporter:9100.
+  node-exporter:
+    <<: *base
+    container_name: node-exporter
+    build:
+      context: .
+      dockerfile: image/node-exporter.dockerfile
+    image: monitor-lite/node-exporter:${MONITOR_TAG:?set MONITOR_TAG in .env}
+    command:
+      - --path.rootfs=/host
+      - --web.listen-address=0.0.0.0:9100
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+)($$|/)
+      - --log.format=json
+    pid: host
+    read_only: true
+    volumes:
+      - /:/host:ro
+    mem_limit: 128m
+    cpus: 0.25
+    networks: [monitoring]
+
+  nginx-exporter:
+    <<: *base
+    container_name: nginx-exporter
+    build:
+      context: .
+      dockerfile: image/nginx-exporter.dockerfile
+    image: monitor-lite/nginx-exporter:${MONITOR_TAG:?set MONITOR_TAG in .env}
+    command:
+      # default.conf serves stub_status to private IPs only; this container's address qualifies.
+      - --nginx.scrape-uri=${NGINX_STATUS_URI:-http://openresty:8080/nginx_status}
+      - --log.format=json
+    read_only: true
+    mem_limit: 64m
+    cpus: 0.25
+    networks: [monitoring, devops-net]
+
+  postgres-exporter:
+    <<: *base
+    container_name: postgres-exporter
+    build:
+      context: .
+      dockerfile: image/postgres-exporter.dockerfile
+    image: monitor-lite/postgres-exporter:${MONITOR_TAG:?set MONITOR_TAG in .env}
+    env_file: ../.env
+    command:
+      - --log.format=json
+    read_only: true
+    secrets:
+      - postgres_exporter_password
+    mem_limit: 128m
+    cpus: 0.25
+    # devops-net: the shared PostgreSQL of ../../postgres (PG_HOST=postgres).
+    networks: [monitoring, devops-net]
+
+  # Reaches ../kafka on devops-net.
+  kafka-exporter:
+    <<: *base
+    container_name: kafka-exporter
+    build:
+      context: .
+      dockerfile: image/kafka-exporter.dockerfile
+    image: monitor-lite/kafka-exporter:${MONITOR_TAG:?set MONITOR_TAG in .env}
+    command:
+      - --kafka.server=${KAFKA_BOOTSTRAP:-kafka-1:29092}
+      - --kafka.version=${KAFKA_VERSION:-3.6.0}
+      - --log.format=json
+    read_only: true
+    mem_limit: 128m
+    cpus: 0.25
+    # devops-net: ../kafka (kafka-1, INTERNAL listener 29092).
+    networks: [monitoring, devops-net]
+
+networks:
+  # Same definitions as the root compose.yml: Compose merges identical networks.
+  monitoring:
+    name: monitor-lite
+  docker-api:
+    name: monitor-lite-docker-api
+    internal: true
+  devops-net:
+    external: true
+
+# Same file the shared PostgreSQL uses to set the role's password (../../postgres/scripts/provision.sh
+# creates it 0444, so the exporter's uid can read it).
+secrets:
+  postgres_exporter_password:
+    file: ../../postgres/secrets/postgres_exporter_password

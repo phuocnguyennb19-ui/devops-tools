@@ -1,0 +1,4 @@
+# Only the image scripts and build patches enter the build context: .env and secrets/ stay out.
+*
+!image/bin/
+!image/patches/

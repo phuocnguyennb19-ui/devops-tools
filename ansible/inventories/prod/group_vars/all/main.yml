@@ -1,0 +1,13 @@
+---
+deploy_env: prod
+
+# Empty until reviewed: list the stacks this environment runs (names in roles/stack/defaults/main.yml).
+stack_enabled: []
+stack_env: {}
+
+app_list: []
+#   - name: users-api
+#     repo: git@gitlab.example.com:backend/users-api.git
+#     version: v1.2.0
+#     env_src: "{{ inventory_dir }}/env/users-api.env.vault"   # ansible-vault encrypt
+#     migrate: true

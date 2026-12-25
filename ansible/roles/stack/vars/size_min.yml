@@ -1,0 +1,45 @@
+---
+# 8 vCPU / 16 GB, shared with about 50 application containers: the size of a first deploy.
+# Keep the same keys as size_max.yml: a key missing there would keep this value after a resize.
+stack_size_env:
+  postgres:
+    POSTGRES_MEM_LIMIT: 1g
+    POSTGRES_SHARED_BUFFERS: 192MB
+    POSTGRES_EFFECTIVE_CACHE_SIZE: 512MB
+  postgres-app:
+    POSTGRES_MEM_LIMIT: 1536m
+    POSTGRES_SHARED_BUFFERS: 384MB
+    POSTGRES_EFFECTIVE_CACHE_SIZE: 1GB
+  valkey:
+    VALKEY_MAXMEMORY: 256mb
+    VALKEY_MEM_LIMIT: 512m
+  kafka:
+    KAFKA_HEAP_OPTS: -Xms512m -Xmx512m
+    KAFKA_MEM_LIMIT: 1g
+    KAFKA_UI_MEM_LIMIT: 384m
+  document-db:
+    DOCUMENTDB_WT_CACHE_GB: "0.25"
+    DOCUMENTDB_MEM_LIMIT: 768m
+    DOCUMENTDB_ARBITER_MEM_LIMIT: 384m
+    COMPASS_MEM_LIMIT: 256m
+  clickhouse:
+    CLICKHOUSE_MEM_LIMIT: 1536m
+  keycloak:
+    KEYCLOAK_MEMORY: 1g
+    KEYCLOAK_MEMORY_RESERVATION: 512m
+  kong:
+    KONG_MEMORY: 512m
+    KONG_MEMORY_RESERVATION: 256m
+  metabase:
+    METABASE_MEMORY: 1536m
+  peerdb:
+    TEMPORAL_MEMORY: 512m
+    FLOW_API_MEMORY: 256m
+    FLOW_WORKER_MEMORY: 512m
+    FLOW_WORKER_GOMEMLIMIT: 450MiB
+    FLOW_SNAPSHOT_MEMORY: 384m
+    FLOW_SNAPSHOT_GOMEMLIMIT: 340MiB
+    PEERDB_SERVER_MEMORY: 256m
+    PEERDB_UI_MEMORY: 256m
+  openresty:
+    CONTAINER_MEMORY: 256m

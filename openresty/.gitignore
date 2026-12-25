@@ -1,0 +1,17 @@
+# Private material: never commit.
+.env
+.env.*
+!.env.example
+secrets/
+
+# Runtime data and local output
+data/
+temp/
+mb-well/
+.build/
+
+# OS / editor
+.DS_Store
+*.swp
+.idea/
+.vscode/

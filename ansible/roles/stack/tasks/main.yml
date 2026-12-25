@@ -1,0 +1,36 @@
+---
+- name: Check the stack names
+  ansible.builtin.assert:
+    that: stack_unknown | length == 0
+    fail_msg: "Unknown stack, or not in stack_enabled: {{ stack_unknown | join(', ') }}"
+    quiet: true
+  vars:
+    stack_names: "{{ stack_catalog | map(attribute='name') | list }}"
+    stack_only: "{{ only | default('') | split(',') | map('trim') | select | list }}"
+    stack_unknown: "{{ (stack_enabled | difference(stack_names)) + (stack_only | difference(stack_enabled)) }}"
+
+- name: Check that required stacks are enabled on this host
+  ansible.builtin.assert:
+    that: stack_item.name in stack_own_db or stack_item.needs | default([]) | difference(stack_enabled) | length == 0
+    fail_msg: "{{ stack_item.name }} needs {{ stack_item.needs | default([]) | join(', ') }} in stack_enabled"
+    quiet: true
+  loop: "{{ stack_catalog | selectattr('name', 'in', stack_enabled) }}"
+  loop_control:
+    loop_var: stack_item
+    label: "{{ stack_item.name }}"
+
+- name: Load the memory profile
+  ansible.builtin.include_vars: "size_{{ stack_size }}.yml"
+
+- name: Deploy each stack
+  ansible.builtin.include_tasks: deploy.yml
+  loop: "{{ stack_catalog | selectattr('name', 'in', stack_enabled) | selectattr('name', 'in', stack_selected) }}"
+  loop_control:
+    loop_var: stack_item
+    label: "{{ stack_item.name }}"
+  vars:
+    stack_selected: "{{ (only | split(',') | map('trim') | list) if only is defined else stack_enabled }}"
+    stack_dir: "{{ stack_root }}/{{ stack_item.name }}"
+    stack_compose_file: "{{ stack_item.compose_dir | default('.') }}/compose.yml"
+    # Without -f, compose follows COMPOSE_FILE in .env (stack_own_db).
+    stack_compose: "{{ ['docker', 'compose'] + (['-f', stack_compose_file] if stack_item.compose_dir is defined else []) + ['--env-file', '.env'] }}"

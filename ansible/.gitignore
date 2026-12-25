@@ -1,0 +1,8 @@
+# App checkouts made on the controller
+.cache/
+.vault-pass*
+# SSH key of the local test server
+local/.state/
+# Real env files: only vault-encrypted ones (*.env.vault) may be committed
+*.env
+.DS_Store

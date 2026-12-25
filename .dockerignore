@@ -1,0 +1,3 @@
+# Every stack builds from its own folder with its own .dockerignore. This file covers a build started here by
+# mistake: send nothing, so env files, secrets and dumps never reach the builder.
+*

@@ -1,0 +1,17 @@
+_meta:
+  type: "roles"
+  config_version: 2
+# Fluent Bit: may only append to its own indices; it cannot read or delete them.
+fluentbit_writer:
+  cluster_permissions:
+    - "cluster_monitor"
+    - "indices:data/write/bulk"
+  index_permissions:
+    - index_patterns:
+        - "docker-logs-*"
+        - "docker-metrics-*"
+      allowed_actions:
+        - "create_index"
+        - "indices:data/write/index"
+        - "indices:data/write/bulk*"
+        - "indices:admin/mapping/put"

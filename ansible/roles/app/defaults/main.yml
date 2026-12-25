@@ -1,0 +1,22 @@
+---
+# Same contract as devops-ci-template: the app repository has a compose.yml that uses ${APP_IMAGE} and
+# ${APP_ENV_FILE}, a healthcheck, and optionally a "migrate" service. Images are built on the server (no registry).
+app_root: /opt/apps
+app_env_path: "{{ app_root }}/env"
+app_health_timeout: 180
+
+# Checkouts happen on the controller, with your Git access: the server never holds Git credentials.
+app_checkout_dir: "{{ playbook_dir }}/../.cache/src/{{ inventory_hostname }}"
+
+# Token for private Go modules, passed as the BuildKit secret gitlab_token (from the vault).
+app_go_pull_token: ""
+
+# One entry per application:
+#   name      required, also the image name and the folder name (CI: $CI_PROJECT_NAME)
+#   repo      required, Git URL
+#   version   required: tag, commit SHA or (dev only) branch
+#   env_src   required, env file on the controller; may be vault-encrypted
+#   migrate   run the migrate service before the deploy (default false)
+#   dockerfile, build_target, health_timeout   optional
+#   keep      paths in the repository folder that rsync must not delete, e.g. ["/data/"]
+app_list: []

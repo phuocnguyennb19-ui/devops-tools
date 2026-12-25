@@ -1,0 +1,3 @@
+# Only the image scripts enter the build context: .env and secrets/ stay out.
+*
+!image/bin/

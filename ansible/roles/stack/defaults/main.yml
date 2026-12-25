@@ -1,0 +1,84 @@
+---
+# Source folder on the controller, and its copy on the server. The stacks must stay side by side:
+# they read ../postgres/secrets, ../opensearch/secrets, ...
+stack_src: "{{ playbook_dir }}/../.."
+stack_root: /opt/devops-stacks
+
+# Stacks that run their own PostgreSQL (compose.db.yml) instead of `postgres`: keycloak, kong, metabase, peerdb.
+# Turning it on for a deployed stack starts with an empty database: move the data first (README, One database per tool).
+stack_own_db: []
+
+# Stacks of this host. The order comes from stack_catalog, not from this list.
+stack_enabled: []
+
+# Memory profile, vars/size_<name>.yml: min = 16 GB host, max = 32 GB host. Follows the RAM of the host, so after
+# resizing the instance, rerun tools.yml.
+stack_size: "{{ 'max' if ansible_facts['memtotal_mb'] >= 28000 else 'min' }}"
+
+# Settings written to a stack's .env, on top of the memory profile (no secrets: env_file values show up in docker inspect).
+#   stack_env: {keycloak: {KC_HOSTNAME: https://id.example.com}}
+stack_env: {}
+
+# Secrets scripts/init.sh cannot generate; the values come from the vault (see vault.yml.example).
+stack_secrets: {}
+
+# PeerDB and Temporal set up their schemas on the first start.
+stack_wait_timeout: 900
+
+# Deployment order. Keys:
+#   needs         stacks that must be enabled on the same host
+#   src           folder in this repository, when it differs from the name
+#   compose_dir   folder of compose.yml, when it is not the stack folder
+#   services      start only these (default: all)
+#   before/after  commands around `compose up`, run in the stack folder; all are safe to repeat
+#   recreate      config is bind-mounted, so changed files need new containers
+stack_catalog:
+  - name: postgres
+    after:
+      - [scripts/provision.sh, apply]
+  - name: postgres-app
+    after:
+      - [scripts/provision.sh, apply]
+  - name: valkey
+    # redis/ is the Valkey 9 stack.
+    src: redis
+  - name: kafka
+  - name: document-db
+  - name: clickhouse
+  - name: opensearch
+  - name: elasticsearch
+  - name: jaeger
+  - name: fluent-bit
+    # Elasticsearch instead: override stack_catalog in the inventory and set COMPOSE_PROFILES in stack_env.
+    needs: [opensearch]
+    before:
+      - [scripts/setup-index.sh, opensearch]
+  - name: keycloak
+    needs: [postgres]
+    before:
+      - [scripts/check-postgres.sh]
+  - name: kong
+    needs: [postgres]
+    services: [kong]
+    after:
+      # Limited to entities tagged kong-compose (select_tags in config/kong.yaml).
+      - [docker, compose, run, --rm, -T, deck, gateway, sync, /config/kong.yaml]
+  - name: metabase
+    needs: [postgres]
+    before:
+      - [scripts/check-postgres.sh]
+  - name: peerdb
+    needs: [postgres]
+    recreate: true
+  - name: monitor
+    needs: [postgres]
+    before:
+      - [scripts/deploy.sh, check]
+  - name: swagger
+    recreate: true
+  # Last: it proxies to the others. The config is tested before the running gateway is touched.
+  - name: openresty
+    compose_dir: deploy/compose
+    recreate: true
+    before:
+      - [docker, compose, -f, deploy/compose/compose.yml, --env-file, .env, run, --rm, --no-deps, -T, openresty, openresty, -t]

@@ -1,0 +1,92 @@
+# Fluent Bit: container logs + host/container metrics -> OpenSearch (../opensearch) and/or Elasticsearch
+# (../elasticsearch), chosen with COMPOSE_PROFILES in .env.
+#
+# Logs are read from Docker's json-file logs through a read-only mount, not through docker-socket-proxy: Fluent Bit has
+# no input that reads container logs over the Docker API (docker_events: unix socket only, events only).
+name: fluent-bit
+
+# .env reaches the containers as is (env_file), so a missing key would go unnoticed: stop here instead.
+x-required-env: ${LOG_HOST:?missing in .env, run scripts/init.sh}
+
+x-fluent-bit: &fluent-bit
+  build:
+    context: .
+    dockerfile: image/fluent-bit.dockerfile
+    args:
+      FLUENT_BIT_VERSION: ${FLUENT_BIT_VERSION:?set FLUENT_BIT_VERSION in .env}
+  image: ${IMAGE_REGISTRY:-registry.example.com/devops}/fluent-bit:${FLUENT_BIT_VERSION:?set FLUENT_BIT_VERSION in .env}
+  restart: unless-stopped
+  # Longer than the 5 s Fluent Bit takes to flush on SIGTERM.
+  stop_grace_period: 15s
+  env_file: .env
+  # root (no capabilities): Docker's log directories are root:root 0710, the files 0640.
+  user: "0:0"
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  # Its own logs are not shipped (config/enrich.lua), or every delivery error would create more records.
+  labels:
+    fluent-bit.exclude: "true"
+  networks:
+    - devops-net
+  mem_limit: ${FLUENT_BIT_MEM_LIMIT:-256m}
+  cpus: ${FLUENT_BIT_CPUS:-0.5}
+  pids_limit: 128
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+services:
+  fluent-bit-opensearch:
+    <<: *fluent-bit
+    profiles: ["opensearch"]
+    container_name: fluent-bit-opensearch
+    command: ["/fluent-bit/bin/fluent-bit", "-c", "/fluent-bit/etc/opensearch.yaml"]
+    secrets:
+      - source: os_fluentbit_password
+        target: output_password
+      - source: os_ca_crt
+        target: output_ca_crt
+    volumes:
+      # Also holds each container's config.v2.json (its env vars): enrich.lua takes only the name and labels from it.
+      - ${DOCKER_ROOT:-/var/lib/docker}/containers:/var/lib/docker/containers:ro
+      - /sys/fs/cgroup:/host/cgroup:ro
+      # Read positions + records not delivered yet.
+      - state-opensearch:/state
+    ports:
+      - 127.0.0.1:${FLUENT_BIT_PORT:-2020}:2020
+
+  fluent-bit-elasticsearch:
+    <<: *fluent-bit
+    profiles: ["elasticsearch"]
+    container_name: fluent-bit-elasticsearch
+    command: ["/fluent-bit/bin/fluent-bit", "-c", "/fluent-bit/etc/elasticsearch.yaml"]
+    secrets:
+      - source: es_app_password
+        target: output_password
+    volumes:
+      - ${DOCKER_ROOT:-/var/lib/docker}/containers:/var/lib/docker/containers:ro
+      - /sys/fs/cgroup:/host/cgroup:ro
+      - state-elasticsearch:/state
+    ports:
+      - 127.0.0.1:${FLUENT_BIT_ES_PORT:-2021}:2020
+
+networks:
+  devops-net:
+    external: true
+
+volumes:
+  state-opensearch:
+  state-elasticsearch:
+
+secrets:
+  os_fluentbit_password:
+    file: ../opensearch/secrets/os_fluentbit_password
+  os_ca_crt:
+    file: ../opensearch/secrets/ca.crt
+  es_app_password:
+    file: ../elasticsearch/secrets/es_app_password

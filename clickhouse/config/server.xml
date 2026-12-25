@@ -1,0 +1,55 @@
+<!-- Baked into the image as config.d/devops-stacks.xml: overrides the upstream config.xml. -->
+<clickhouse>
+    <!-- Logs go to stdout (docker logs); the root filesystem is read-only. -->
+    <logger>
+        <level from_env="CLICKHOUSE_LOG_LEVEL"/>
+        <console>1</console>
+        <log remove="1"/>
+        <errorlog remove="1"/>
+    </logger>
+
+    <!-- Only HTTP 8123 and native 9000. -->
+    <mysql_port remove="1"/>
+    <postgresql_port remove="1"/>
+    <interserver_http_port remove="1"/>
+
+    <!-- Upstream sends crash reports to crash.clickhouse.com by default. -->
+    <send_crash_reports>
+        <enabled>false</enabled>
+        <send_logical_errors>false</send_logical_errors>
+    </send_crash_reports>
+
+    <!-- Needs CAP_IPC_LOCK, which compose.yml drops. -->
+    <mlock_executable>false</mlock_executable>
+
+    <!-- Users created with SQL must have a hashed password. -->
+    <allow_plaintext_password>0</allow_plaintext_password>
+    <allow_no_password>0</allow_no_password>
+    <allow_implicit_no_password>0</allow_implicit_no_password>
+
+    <!-- System log tables have no TTL upstream and slowly fill the disk: drop the profiling ones, expire the rest. -->
+    <trace_log remove="1"/>
+    <text_log remove="1"/>
+    <metric_log remove="1"/>
+    <query_metric_log remove="1"/>
+    <asynchronous_metric_log remove="1"/>
+    <processors_profile_log remove="1"/>
+    <instrumentation_trace_log remove="1"/>
+    <background_schedule_pool_log remove="1"/>
+    <opentelemetry_span_log remove="1"/>
+    <query_log>
+        <ttl>event_date + INTERVAL 14 DAY DELETE</ttl>
+    </query_log>
+    <query_thread_log>
+        <ttl>event_date + INTERVAL 14 DAY DELETE</ttl>
+    </query_thread_log>
+    <query_views_log>
+        <ttl>event_date + INTERVAL 14 DAY DELETE</ttl>
+    </query_views_log>
+    <part_log>
+        <ttl>event_date + INTERVAL 14 DAY DELETE</ttl>
+    </part_log>
+    <error_log>
+        <ttl>event_date + INTERVAL 14 DAY DELETE</ttl>
+    </error_log>
+</clickhouse>

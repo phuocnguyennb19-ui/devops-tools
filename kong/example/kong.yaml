@@ -1,0 +1,83 @@
+# Example services for config/kong.yaml. Not loaded by anything: copy the blocks you need under
+# `services:` in config/kong.yaml, rename them, then `make diff` and `make sync`.
+# Do not sync this file itself: decK would delete the global plugins, which are not listed here.
+_format_version: "3.0"
+_info:
+  select_tags:
+    - kong-compose
+
+services:
+  # 1. API protected by an API key. The backend container must join devops-net.
+  - name: example-api
+    url: http://example-api:8080
+    # For an https:// upstream also set tls_verify: true (Kong does not verify upstream certificates by default).
+    connect_timeout: 5000
+    read_timeout: 60000
+    write_timeout: 60000
+    retries: 2
+    routes:
+      - name: example-api
+        paths:
+          - /example
+        strip_path: true          # /example/42 reaches the backend as /42
+        protocols:
+          - http                  # OpenResty terminates TLS and calls Kong over http
+        methods:
+          - GET
+          - POST
+          - PUT
+          - PATCH
+          - DELETE
+    plugins:
+      # Keys are not kept in this file: create them with `make consumer NAME=<name>`.
+      - name: key-auth
+        config:
+          key_names:
+            - apikey
+          key_in_header: true
+          key_in_query: false     # keys in URLs end up in logs
+          key_in_body: false
+          hide_credentials: true  # do not forward the key to the backend
+
+  # 2. Public API with a stricter limit on one route, and a plugin kept but turned off.
+  - name: orders-api
+    url: http://orders-api:8080
+    routes:
+      - name: orders-read
+        paths:
+          - /orders
+        strip_path: false         # the backend receives /orders/...
+        protocols:
+          - http
+        methods:
+          - GET
+      - name: orders-write
+        paths:
+          - /orders
+        strip_path: false
+        protocols:
+          - http
+        methods:
+          - POST
+        plugins:
+          # Replaces the global rate-limiting for this route only.
+          - name: rate-limiting
+            config:
+              minute: 100
+              limit_by: ip
+              policy: local
+              fault_tolerant: true
+    plugins:
+      - name: cors
+        enabled: false            # config kept; set to true (or remove the line) to turn it on
+        config:
+          origins:
+            - https://app.example.com
+          methods:
+            - GET
+            - POST
+          headers:
+            - Content-Type
+            - X-Request-ID
+          credentials: false
+          max_age: 3600

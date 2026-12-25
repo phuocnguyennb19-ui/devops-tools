@@ -1,0 +1,50 @@
+# Exporter of keycloak-db, the own PostgreSQL of ../keycloak (compose.db.yml there). Turn it on with:
+#   scripts/init.sh --own-db keycloak
+# which adds this file to COMPOSE_FILE in .env. Paths are relative to monitor/, like in compose.yml.
+services:
+  keycloak-db-exporter:
+    container_name: keycloak-db-exporter
+    # Same image as postgres-exporter.
+    build:
+      context: exporters
+      dockerfile: image/postgres-exporter.dockerfile
+    image: monitor-lite/postgres-exporter:${MONITOR_TAG:?set MONITOR_TAG in .env}
+    environment:
+      # No TLS: traffic stays on the internal network of keycloak-db.
+      DATA_SOURCE_URI: keycloak-db:5432/postgres?sslmode=disable
+      DATA_SOURCE_USER: postgres_exporter
+      DATA_SOURCE_PASS_FILE: /run/secrets/keycloak_db_exporter_password
+    command:
+      - --log.format=json
+    secrets:
+      - keycloak_db_exporter_password
+    restart: unless-stopped
+    read_only: true
+    pids_limit: 256
+    mem_limit: 128m
+    cpus: 0.25
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+    networks: [monitoring, keycloak-db]
+
+  # The scrape target exists only while this file is in use, so nothing shows as down for a tool on ../postgres.
+  prometheus:
+    volumes:
+      - ./exporters/db/targets/keycloak-db.yml:/etc/prometheus/targets/keycloak-db.yml:ro
+
+networks:
+  # Created by ../keycloak: that stack must be up first.
+  keycloak-db:
+    name: keycloak_db
+    external: true
+
+secrets:
+  keycloak_db_exporter_password:
+    file: ../keycloak/secrets/postgres_exporter_password

@@ -1,0 +1,21 @@
+---
+- name: Check the application names
+  ansible.builtin.assert:
+    that: only | split(',') | map('trim') | difference(app_list | map(attribute='name')) | length == 0
+    fail_msg: "Not in app_list of {{ inventory_hostname }}: {{ only }}"
+    quiet: true
+  when: only is defined
+
+- name: Deploy each application
+  ansible.builtin.include_tasks: deploy.yml
+  loop: "{{ app_list | selectattr('name', 'in', app_selected) }}"
+  loop_control:
+    loop_var: app_item
+    label: "{{ app_item.name }} {{ app_item.version }}"
+  vars:
+    app_names: "{{ app_list | map(attribute='name') | list }}"
+    app_selected: "{{ (only | split(',') | map('trim') | list) if only is defined else app_names }}"
+    app_checkout: "{{ app_checkout_dir }}/{{ app_item.name }}"
+    app_dir: "{{ app_root }}/{{ app_item.name }}"
+    app_env_file: "{{ app_env_path }}/{{ app_item.name }}/.env"
+    app_stable_image: "{{ app_item.name }}:{{ deploy_env }}-stable"

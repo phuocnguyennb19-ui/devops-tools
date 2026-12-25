@@ -1,0 +1,76 @@
+global:
+  scrape_interval: 30s
+  scrape_timeout: 10s
+  evaluation_interval: 30s
+  # Identifies this Prometheus in alerts and on remote storage. Edit per VM.
+  external_labels:
+    monitor: monitor-vm
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: alertmanager
+    static_configs:
+      - targets: ["alertmanager:9093"]
+
+  - job_name: grafana
+    static_configs:
+      - targets: ["grafana:3000"]
+
+  - job_name: loki
+    static_configs:
+      - targets: ["loki:3100"]
+
+  - job_name: alloy
+    static_configs:
+      - targets: ["alloy:12345"]
+
+  - job_name: tempo
+    static_configs:
+      - targets: ["tempo:3200"]
+
+  - job_name: node
+    static_configs:
+      - targets: ["node-exporter:9100"]
+    relabel_configs:
+      - target_label: instance
+        replacement: monitor-vm
+
+  - job_name: cadvisor
+    static_configs:
+      - targets: ["cadvisor:8080"]
+    metric_relabel_configs:
+      # Drop the root/system cgroups; keep series that belong to a named container.
+      - source_labels: [name]
+        regex: ""
+        action: drop
+
+  - job_name: nginx
+    static_configs:
+      - targets: ["nginx-exporter:9113"]
+        labels:
+          upstream: openresty-gateway
+
+  - job_name: postgres
+    static_configs:
+      - targets: ["postgres-exporter:9187"]
+        labels:
+          instance: postgres
+    # Own databases of the tools (<tool>-db): one file per exporters/db/<tool>.yml in use, mounted by it.
+    file_sd_configs:
+      - files: ["/etc/prometheus/targets/*.yml"]
+
+  - job_name: kafka
+    scrape_timeout: 20s
+    static_configs:
+      - targets: ["kafka-exporter:9308"]

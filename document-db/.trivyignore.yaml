@@ -1,0 +1,11 @@
+# Accepted findings, each with the reason it does not apply here and a review date.
+# Use: trivy image --ignorefile .trivyignore.yaml ...
+vulnerabilities:
+  - id: CVE-2026-126837
+    paths:
+      - "usr/local/lib/node_modules/compass-web/node_modules/mongodb/package.json"
+    statement: >-
+      compass-web: mongodb driver 6.22.0, fixed only in 7.8.0 (major bump not supported by compass-web 0.5.2).
+      The flaw is in DNS SRV discovery for mongodb+srv:// URIs; this image connects with a fixed mongodb:// URI
+      (image/bin/compass-entrypoint.sh) and CW_ENABLE_EDIT_CONNECTIONS=false stops users from adding others.
+    expired_at: 2027-03-31
